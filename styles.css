@@ -616,3 +616,5 @@ body.theme-dirigente .sidebar-user { border-color: #166534; }
 
 .report-stat-mission { background: rgba(0,184,74,.12); border: 1px solid rgba(0,184,74,.32); }
 .report-stat-mission strong, .report-stat-mission span { color: #008b38; }
+
+.ex-sw-section{margin-top:14px;border-top:1px solid #cbd5e1;padding-top:10px;color:#475569}.ex-sw-heading{font-weight:800;font-size:12px;margin-bottom:6px}.ex-sw-row{background:#e5e7eb;color:#374151;border-radius:8px;padding:8px;margin:5px 0;overflow-wrap:anywhere}.ex-sw-row summary{cursor:pointer}.ex-sw-row small{display:block;font-size:11px}.ex-sw-row div{margin-top:8px;white-space:pre-wrap}.ex-sw-switch{display:inline-flex;color:#64748b;vertical-align:middle;margin-left:4px}

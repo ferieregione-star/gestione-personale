@@ -46,6 +46,7 @@ let db = {
   users:[],
   events:{},
   eventMeta:{},
+  exSw:{},
   notifications:[],
   requests:[],
   audit:[],

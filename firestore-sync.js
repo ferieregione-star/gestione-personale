@@ -23,7 +23,6 @@ function attachPrivateListeners(){
     var q=isAdmin?cloudDb.collection("requests").orderBy("createdAt","desc").limit(100):cloudDb.collection("requests").where("userId","==",me).limit(20);
     unsubscribers.push(q.onSnapshot(function(s){var a=[];s.forEach(function(d){a.push(Object.assign({id:d.id},d.data()));});db.requests=a;afterRemoteChange();},handleSnapError("requests")));
     if(isAdmin){
-      unsubscribers.push(cloudDb.collection("notifications").orderBy("at","desc").limit(100).onSnapshot(function(s){var a=[];s.forEach(function(d){a.push(Object.assign({id:d.id},d.data()));});db.notifications=a;afterRemoteChange();},handleSnapError("notifications")));
       unsubscribers.push(cloudDb.collection("audit").orderBy("atTs","desc").limit(80).onSnapshot(function(s){var a=[];s.forEach(function(d){a.push(Object.assign({id:d.id},d.data()));});db.audit=a;afterRemoteChange();},handleSnapError("audit")));
       unsubscribers.push(cloudDb.collection("meta").doc("config").onSnapshot(function(d){if(d.exists)db.lastRead=d.data().lastRead||{};afterRemoteChange();},handleSnapError("meta")));
     }
@@ -39,6 +38,11 @@ function loadEventsForMonth(m){
   else if(accessProfile.role==="sector_manager")q=q.where("areaId","in",(accessProfile.editableAreaIds||[accessProfile.areaId]).slice(0,10));
   else if(accessProfile.role!=="admin")q=q.where("sectorId","==",accessProfile.sectorId);
   q=q.where("date",">=",start).where("date","<",end);
+  var h=cloudDb.collection("exSw").where("date",">=",start).where("date","<",end);
+  if(accessProfile.role==="viewer")h=h.where("sectorId","in",(accessProfile.visibleSectorIds||[accessProfile.sectorId]).slice(0,10));
+  else if(accessProfile.role==="sector_manager")h=h.where("areaId","in",(accessProfile.editableAreaIds||[accessProfile.areaId]).slice(0,10));
+  else if(accessProfile.role!=="admin")h=h.where("sectorId","==",accessProfile.sectorId);
+  unsubscribers.push(h.onSnapshot(function(s){Object.keys(db.exSw).forEach(k=>{if(k>=start&&k<end)delete db.exSw[k];});s.forEach(d=>{var e=d.data();(db.exSw[e.date]||(db.exSw[e.date]=[])).push(e);});afterRemoteChange();},handleSnapError("exSw:"+m)));
   unsubscribers.push(q.onSnapshot(function(s){Object.keys(db.events).forEach(function(k){if(k>=start&&k<end)delete db.events[k];});
     if(!db.eventMeta)db.eventMeta={};
     Object.keys(db.eventMeta).forEach(function(k){if(k>=start&&k<end)delete db.eventMeta[k];});
@@ -56,11 +60,11 @@ async function writeSector(s){var x=Object.assign({},s);delete x.id;await cloudD
 async function writeArea(a){var x=Object.assign({},a);delete x.id;await cloudDb.collection("areas").doc(a.id).set(x);}
 function eventDocId(date,userId){return date+"_"+userId;}
 function smartWeekId(date,userId){return userId+"_"+weekDates(date)[0];}
-async function writeEvent(date,userId,type){
+async function writeEvent(date,userId,type,reason){
   var u=db.users.find(function(x){return x.id===userId;});
   if(!u||!firebaseAuth||!firebaseAuth.currentUser)throw new Error("Utente non disponibile");
   var actor=firebaseAuth.currentUser.uid,ref=cloudDb.collection("events").doc(eventDocId(date,userId));
-  var changeRef=cloudDb.collection("eventChanges").doc();
+  var historyRef=cloudDb.collection("exSw").doc();
   await cloudDb.runTransaction(async function(tx){
     var old=await tx.get(ref),prev=old.exists?old.data():null;
     // Il limite personale SW è configurato sul profilo dall'amministratore.
@@ -71,26 +75,22 @@ async function writeEvent(date,userId,type){
     var fields={date:date,userId:userId,type:type,sectorId:u.sectorId,areaId:u.areaId,updatedBy:actor,updatedAt:ts};
     if(type==="smart")fields.createdAt=prev&&prev.type==="smart"?(prev.createdAt||prev.updatedAt||ts):ts;
     else if(prev&&prev.createdAt)fields.createdAt=prev.createdAt;
+    if(prev&&prev.type==="smart"&&type!=="smart"){
+      if(typeof reason!=="string"||reason.trim().length<5||reason.length>1000)throw new Error("Motivazione obbligatoria");
+      var actorProfile=db.users.find(x=>x.id===actor)||accessProfile;
+      fields.removalId=historyRef.id;
+      tx.set(historyRef,{date:date,userId:userId,sectorId:prev.sectorId,areaId:prev.areaId,name:(u.name+" "+(u.surname||"")).trim(),actorUid:actor,actorName:actorProfile?(actorProfile.name+" "+(actorProfile.surname||"")).trim():actor,reason:reason.trim(),at:ts,eventId:ref.id});
+    }
     tx.set(ref,fields);
-    // Log immutabile: anche le cancellazioni vengono notificate.
-    tx.set(changeRef,{action:old.exists?"updated":"created",eventId:eventDocId(date,userId),date:date,userId:userId,areaId:u.areaId,sectorId:u.sectorId,oldType:prev?prev.type:null,newType:type,actorUid:actor,at:ts});
   });
 }
-async function deleteEvent(date,userId){
-  if(!firebaseAuth||!firebaseAuth.currentUser)throw new Error("Accesso necessario");
-  var actor=firebaseAuth.currentUser.uid,ref=cloudDb.collection("events").doc(eventDocId(date,userId));
-  var changeRef=cloudDb.collection("eventChanges").doc();
-  await cloudDb.runTransaction(async function(tx){
-    var old=await tx.get(ref);if(!old.exists)return;
-    var prev=old.data();
-    // I vecchi documenti smartWeeks non bloccano più i nuovi inserimenti.
-    tx.delete(ref);
-    tx.set(changeRef,{action:"deleted",eventId:eventDocId(date,userId),date:date,userId:userId,areaId:prev.areaId,sectorId:prev.sectorId,oldType:prev.type,newType:null,actorUid:actor,at:firebase.firestore.FieldValue.serverTimestamp()});
-  });
+async function deleteEvent(date,userId,reason){
+  // Conserva un documento presente per collegare atomicamente lo storico SW.
+  await writeEvent(date,userId,"present",reason);
 }
 async function deleteAllUserEvents(userId){
   var docs=await cloudDb.collection("events").where("userId","==",userId).get();
-  for(var d of docs.docs){await deleteEvent(d.data().date,userId);}
+  for(var d of docs.docs){{if(d.data().type==="smart")await deleteEvent(d.data().date,userId,"Eliminazione profilo da parte del Super Admin");await d.ref.delete();}}
   var locks=await cloudDb.collection("smartWeeks").where("userId","==",userId).get();
   for(var l of locks.docs){await l.ref.delete();}
 }

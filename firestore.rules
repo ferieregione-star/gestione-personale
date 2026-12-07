@@ -29,10 +29,35 @@ service cloud.firestore {
       allow update: if admin() || (approved() && request.auth.uid == id && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','surname','initials'])) || (approved() && profile().role == 'sector_manager' && resource.data.areaId in profile().editableAreaIds && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','surname','initials']));
       allow delete: if admin();
     }
+    function validRemoval(id) {
+      let rid = request.resource.data.removalId;
+      let path = /databases/$(database)/documents/exSw/$(rid);
+      return rid is string && !exists(path) && existsAfter(path) &&
+        getAfter(path).data.eventId == id && getAfter(path).data.at == request.time &&
+        getAfter(path).data.actorUid == request.auth.uid;
+    }
+    match /exSw/{id} {
+      allow read: if approved() && (admin() ||
+        (profile().role == 'viewer' && resource.data.sectorId in profile().visibleSectorIds) ||
+        (profile().role == 'sector_manager' && resource.data.areaId in profile().editableAreaIds) ||
+        (profile().role == 'employee' && resource.data.sectorId == profile().sectorId));
+      allow create: if approved() && request.resource.data.keys().hasOnly(['date','userId','sectorId','areaId','name','actorUid','actorName','reason','at','eventId']) &&
+        canEdit(request.resource.data.userId) && request.resource.data.actorUid == request.auth.uid &&
+        request.resource.data.at == request.time && request.resource.data.reason is string &&
+        request.resource.data.reason.size() >= 5 && request.resource.data.reason.size() <= 1000 &&
+        request.resource.data.reason.matches('.*[^\\s].*') &&
+        request.resource.data.eventId == request.resource.data.date + '_' + request.resource.data.userId &&
+        get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.type == 'smart' &&
+        get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.sectorId == request.resource.data.sectorId &&
+        get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.areaId == request.resource.data.areaId &&
+        getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.type != 'smart' &&
+        getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.removalId == id;
+      allow update, delete: if false;
+    }
     match /events/{id} {
       allow read: if approved();
-      allow create, update: if canEdit(request.resource.data.userId) && worker(request.resource.data.userId) && matchesTarget(request.resource.data) && id == request.resource.data.date + '_' + request.resource.data.userId && request.resource.data.updatedBy == request.auth.uid && request.resource.data.updatedAt == request.time;
-      allow delete: if canEdit(resource.data.userId) && worker(resource.data.userId);
+      allow create, update: if canEdit(request.resource.data.userId) && worker(request.resource.data.userId) && matchesTarget(request.resource.data) && id == request.resource.data.date + '_' + request.resource.data.userId && request.resource.data.updatedBy == request.auth.uid && request.resource.data.updatedAt == request.time && (!exists(/databases/$(database)/documents/events/$(id)) || resource.data.type != 'smart' || request.resource.data.type == 'smart' || validRemoval(id));
+      allow delete: if canEdit(resource.data.userId) && worker(resource.data.userId) && resource.data.type != 'smart';
     }
     match /eventChanges/{id} {
       allow read, update, delete: if false;

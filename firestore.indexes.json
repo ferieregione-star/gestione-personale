@@ -1,0 +1,1 @@
+{"indexes":[{"collectionGroup":"exSw","queryScope":"COLLECTION","fields":[{"fieldPath":"sectorId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]},{"collectionGroup":"exSw","queryScope":"COLLECTION","fields":[{"fieldPath":"areaId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]}],"fieldOverrides":[]}

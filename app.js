@@ -274,11 +274,7 @@ function calendarInlineControls(){
   return '<div class="calendar-inline-controls no-print">'+viewerCalendarControls()+'</div>';
 }
 
-function bellBtn(){
-  if(!currentUser||currentUser.role!=="admin")return"";
-  var n=unreadCount();
-  return '<button class="bell-btn" onclick="nav(\'notifications\')" title="Notifiche admin">'+ico("bell")+(n?'<span class="bell-badge">'+n+'</span>':'')+' </button>';
-}
+
 
 function layout(content){
   if(!currentUser)return renderLogin();
@@ -294,7 +290,6 @@ function layout(content){
     ...(canManageUsers()?[{id:"people",label:"Dipendenti",icon:"users"}]:[]),
     ...(canRegisterColleagues()?[{id:"registercolleague",label:"Registra collega",icon:"plus"}]:[]),
     {id:"reports",label:"Riepilogo",icon:"chart"},
-    ...(currentUser.role==="admin"?[{id:"notifications",label:"Notifiche",icon:"bell"}]:[]),
     ...(canManageUsers()?[{id:"admin",label:"Admin",icon:"settings"}]:[]),
   ];
   var navHtml=navItems.map(item=>{
@@ -319,7 +314,7 @@ function layout(content){
   var topbar='<div class="topbar no-print">'+
     '<div class="topbar-left"><button class="topbar-avatar" style="background:'+currentUser.color+'" onclick="nav(\'profile\')">'+currentUser.initials+'</button></div>'+
     '<span class="topbar-title">'+pageTitleLabel()+'</span>'+
-    '<div class="topbar-right">'+bellBtn()+'<span class="gp-push-anchor" data-gp-push-anchor="mobile"></span></div>'+
+    '<div class="topbar-right"></div>'+
   '</div>';
 
   /* Mobile bottom nav */
@@ -331,12 +326,10 @@ function layout(content){
 
   var impBar=adminUser?'<div class="impersonation-bar no-print">Visualizzando come <strong>'+fullName(currentUser)+'</strong> <button class="btn btn-secondary btn-sm" onclick="stopImpersonation()">Torna admin</button></div>':"";
 
-  var globalBell=(currentUser.role==="admin")?
-    '<div class="global-bell no-print"><button class="global-bell-btn" onclick="nav(\'notifications\')" title="Notifiche interne">'+ico("bell")+(unreadCount()?'<span class="global-bell-badge">'+unreadCount()+'</span>':'')+' </button><span class="gp-push-anchor" data-gp-push-anchor="desktop"></span></div>':"";
 
   app.innerHTML=topbar+
     '<div class="app-shell">'+sidebar+
-    '<div class="main-content">'+impBar+globalBell+content+'</div>'+
+    '<div class="main-content">'+impBar+content+'</div>'+
     '</div>'+bottomNav;
   if(window.gpPushRefresh) window.gpPushRefresh();
 }
@@ -441,7 +434,7 @@ function renderCalendar(){
     var isSel=selectedDate===date;
     var selCls=isSel?(isMob?"day-selected-mob":"day-selected-desk"):"";
     days+='<button class="day-cell'+(hol?" day-holiday":"")+(errs.length?" day-rule-err":"")+(isToday?" day-today":"")+(selCls?" "+selCls:"")+ '" onclick="openDay(\''+date+'\')">'+
-      '<div class="day-num">'+d+'</div>'+
+      '<div class="day-num">'+d+'</div>'+ (exSwFor(date,calP).length?'<span class="ex-sw-switch" title="SW rimosso" aria-label="SW rimosso">'+exSwIcon()+'</span>':'')+
       (errs.length?'<span class="day-err-symbol" title="Anomalia smart working" aria-label="Anomalia smart working">❗</span>':"")+
       (hol?'<div class="day-hol-name">'+hol+'</div>':"")+
       '<div class="dot-row">'+dots+'</div>'+
@@ -497,6 +490,7 @@ function renderPresenceSections(date, people, allowRemove){
   var present=sorted.filter(function(u){return eventFor(date,u.id)==="present";});
   var smart=sorted.filter(function(u){return eventFor(date,u.id)==="smart";});
   var otherAbsent=sorted.filter(function(u){var st=eventFor(date,u.id);return isAbsent(st)&&st!=="smart";});
+  smart.sort(function(a,b){return eventStamp(date,a.id)-eventStamp(date,b.id)||sortByName(a,b);});
   var absent=smart.concat(otherAbsent);
   function row(u,isAway){
     var st=eventFor(date,u.id);
@@ -516,7 +510,7 @@ function renderPresenceSections(date, people, allowRemove){
     (present.length?present.map(function(u){return row(u,false);}).join(""):'<div class="presence-empty">Nessun presente</div>')+
     '</div><div class="presence-section presence-column-absent">'+
     '<div class="presence-heading presence-heading-absent">Assenti <span>'+absent.length+'</span></div>'+
-    (absent.length?absent.map(function(u){return row(u,true);}).join(""):'<div class="presence-empty">Nessun assente</div>')+
+    (absent.length?absent.map(function(u){return row(u,true);}).join(""):'<div class="presence-empty">Nessun assente</div>')+renderExSw(date,people)+
     '</div></div>';
 }
 
@@ -603,19 +597,26 @@ async function saveInsertedEvent(){
   if(st==="smart"){var v=validateSmartRule(date,userId);if(!v.ok){insertError=v.message;render();return;}}
   if(isBlockedDay(date)){insertError="Giorno non lavorativo.";render();return;}
   if(!canModifyUserEvents(userId)){insertError="Non puoi modificare questo utente.";render();return;}
-  if(!db.events[date])db.events[date]={};
-  db.events[date][userId]=st;refreshRuleViolations(date);
+  var reason=null;
+  if(eventFor(date,userId)==="smart"&&st!=="smart"){reason=askExSwReason();if(reason===null)return;}
   addAudit(STATUS[st].label+" per "+fullName(u)+" il "+fmt(date));
-  try{await writeEvent(date,userId,st);closeInsertSheet();}catch(e){insertError="Salvataggio non riuscito. Controlla la connessione e i permessi.";render();}
+  try{await writeEvent(date,userId,st,reason);closeInsertSheet();}catch(e){insertError="Salvataggio non riuscito. Controlla la connessione e i permessi.";render();}
 }
 async function removeEvent(date,userId){
   if(isBlockedDay(date)||!canModifyUserEvents(userId))return;
-  var u=db.users.find(x=>x.id===userId);
-  if(db.events[date])delete db.events[date][userId];
-  refreshRuleViolations(date);
-  addAudit("Rimossa assenza di "+fullName(u)+" il "+fmt(date));
-  try{await deleteEvent(date,userId);modalOpen=false;render();}catch(e){alert("Rimozione non riuscita.");}
+  var u=db.users.find(x=>x.id===userId),reason=null;
+  if(eventFor(date,userId)==="smart"){reason=askExSwReason();if(reason===null)return;}
+  try{await deleteEvent(date,userId,reason);addAudit("Rimossa assenza di "+fullName(u)+" il "+fmt(date));render();}catch(e){alert("Rimozione non riuscita: "+e.message);}
 }
+function askExSwReason(){
+  while(true){var r=prompt("Motivazione della rimozione SW (minimo 5 caratteri). Visibile ai colleghi autorizzati: non inserire dati sanitari o riservati.");if(r===null)return null;r=r.trim();if(r.length>=5&&r.length<=1000)return r;alert("Inserisci da 5 a 1000 caratteri.");}
+}
+function stampMs(t){return !t?0:typeof t.toMillis==="function"?t.toMillis():t.seconds? t.seconds*1000+(t.nanoseconds||0)/1e6:new Date(t).getTime()||0;}
+function eventStamp(date,id){var m=(db.eventMeta[date]||{})[id]||{};return stampMs(m.createdAt||m.updatedAt)||Number.MAX_SAFE_INTEGER;}
+function exSwFor(date,people){var ids=new Set((people||[]).map(u=>u.id));return (db.exSw[date]||[]).filter(e=>ids.has(e.userId)).sort((a,b)=>stampMs(a.at)-stampMs(b.at));}
+function exSwIcon(){return '<svg width="20" height="14" viewBox="0 0 24 16" aria-hidden="true"><rect x="1" y="1" width="22" height="14" rx="7" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8" cy="8" r="4" fill="currentColor"/></svg>';}
+function renderExSw(date,people){var rows=exSwFor(date,people);if(!rows.length)return "";return '<section class="ex-sw-section"><div class="ex-sw-heading">EX SW · '+rows.length+'</div>'+rows.map(e=>'<details class="ex-sw-row"><summary><strong>'+htmlEscape(e.name)+'</strong><small>Rimosso: '+htmlEscape(stampMs(e.at)?new Date(stampMs(e.at)).toLocaleString("it-IT"):"In sincronizzazione")+'</small></summary><div>Motivo: '+htmlEscape(e.reason)+'</div><small>Operatore: '+htmlEscape(e.actorName)+'</small></details>').join("")+'</section>';}
+
 
 /* =========================================================
    PROFILO
@@ -839,7 +840,7 @@ async function saveEmployeeDetail(id){
 }
 async function deleteUser(id){
   if(!confirm("Rimuovere il profilo e tutti i suoi eventi? L’account Authentication dovrà essere eliminato separatamente dalla Console Firebase."))return;
-  var u=db.users.find(x=>x.id===id);db.users=db.users.filter(x=>x.id!==id);
+  var u=db.users.find(x=>x.id===id);
   addAudit("Eliminato profilo di "+fullName(u));try{await deleteAllUserEvents(id);await deleteUserRemote(id);alert("Profilo eliminato. Elimina anche l’account in Firebase Authentication → Users.");}catch(e){alert("Eliminazione incompleta: "+e.message);}selectedEmployeeId=null;render();
 }
 
@@ -877,32 +878,13 @@ function renderReports(){
 /* =========================================================
    NOTIFICHE
    ========================================================= */
-function renderNotifications(){
-  if(!currentUser || currentUser.role!=="admin"){ page="calendar"; return renderCalendar(); }
-  markNotificationsRead();
-  var notes=visibleNotifications();
-  var list=notes.length?notes.map(n=>'<div class="notif-item"><strong>'+htmlEscape(n.text)+'</strong><time>'+htmlEscape(n.displayAt)+'</time></div>').join(""):'<p style="color:var(--c-muted);font-size:13px">Nessuna notifica.</p>';
-  layout('<div class="page-header"><h1>Notifiche</h1><span class="pill">'+notes.length+'</span></div><div class="card">'+list+'</div>');
-}
+
 
 /* =========================================================
    ADMIN
    ========================================================= */
 
-async function clearAllNotifications(){
-  if(!confirm("Eliminare tutte le notifiche? L'operazione non è reversibile.")) return;
-  var ids=db.notifications.map(n=>n.id);
-  db.notifications=[];
-  persistLocal();
-  if(cloudEnabled&&cloudDb){
-    for(var i=0;i<ids.length;i++){
-      try{ await cloudDb.collection("notifications").doc(ids[i]).delete(); }catch(e){}
-    }
-  }
-  addAudit("Azzerate "+ids.length+" notifiche");
-  alert("Notifiche eliminate: "+ids.length+".");
-  render();
-}
+
 function renderAdmin(){
   var pending=pendingRegistrations();
   var newUsers=pending.map(u=>'<div class="person-row">'+avatarEl(u)+'<div class="person-meta"><strong>'+fullName(u)+'</strong><small>'+htmlEscape(u.email)+' · '+personSectorAreaLabel(u)+'</small></div>'+
@@ -911,20 +893,14 @@ function renderAdmin(){
     '<button class="btn btn-secondary btn-sm" onclick="page=\'people\';selectedEmployeeId=\''+u.id+'\';render()">Modifica</button>'+
     '<button class="btn btn-danger btn-sm" onclick="deleteUser(\''+u.id+'\')">Elimina</button>'+
     '</div></div>').join("");
-  var adminNotes=visibleNotifications().slice(0,10).map(n=>'<div class="notif-item"><strong>'+htmlEscape(n.text)+'</strong><time>'+htmlEscape(n.displayAt)+'</time></div>').join("");
   var audit=db.audit.slice(0,15).map(a=>'<div class="person-row"><div class="person-meta"><strong>'+htmlEscape(a.text)+'</strong><small>'+htmlEscape(a.at)+' · '+htmlEscape(a.by)+'</small></div></div>').join()||'<p style="color:var(--c-muted);font-size:13px">Nessuna modifica.</p>';
   layout(
     '<div class="page-header"><h1>Admin</h1><span class="pill">'+pendingAdminCount()+'</span></div>'+
     '<div class="grid-2">'+
     '<div class="card"><div class="sec-title">Registrazioni in attesa</div>'+(newUsers||'<p style="color:var(--c-muted);font-size:13px">Nessuna.</p>')+'</div>'+
-    '<div class="card"><div class="sec-title">Notifiche</div>'+(adminNotes||'<p style="color:var(--c-muted);font-size:13px">Nessuna notifica.</p>')+'</div>'+ 
     '</div>'+
     renderPasswordRequests()+renderSwitchUserPanel()+renderSectorAdminPanel()+
     '<div class="card"><div class="sec-title">Backup</div><button class="btn btn-secondary" onclick="exportData()">'+ico("chart")+'  Esporta JSON</button></div>'+
-    '<div class="card"><div class="sec-title">Manutenzione</div>'+
-    '<p style="font-size:13px;color:var(--c-muted);margin-bottom:10px">Le notifiche si accumulano nel tempo. Azzerandole liberi spazio su Firestore senza perdere dati importanti.</p>'+
-    '<button class="btn btn-danger" onclick="clearAllNotifications()">🗑️  Azzera tutte le notifiche</button>'+
-    '</div>'+
     '<div class="card"><div class="sec-title">Storico</div>'+audit+'</div>'
   );
 }
@@ -1083,7 +1059,7 @@ function render(){
   if(page==="calendar")return renderCalendar();
   if(page==="plan")return renderPlan();
   if(page==="profile")return renderProfile();
-  if(page==="notifications")return renderNotifications();
+  if(page==="notifications"){page="calendar";return renderCalendar();}
   if(page==="people")return renderPeople();
   if(page==="registercolleague")return renderRegisterColleague();
   if(page==="reports")return renderReports();

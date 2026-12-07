@@ -1,4 +1,4 @@
-const CACHE = "gestione-personale-v212";
+const CACHE = "gestione-personale-v213";
 
 const SHELL = [
   "./",
@@ -20,7 +20,7 @@ self.addEventListener("message", event => {
 self.addEventListener("install", event => {
   event.waitUntil(
     caches.open(CACHE)
-      .then(cache => cache.addAll(SHELL))
+      .then(cache => cache.addAll(SHELL.map(url => new Request(url, {cache: "reload"}))))
       .then(() => self.skipWaiting())
   );
 });
@@ -31,7 +31,7 @@ self.addEventListener("activate", event => {
       .then(keys =>
         Promise.all(
           keys
-            .filter(key => key !== CACHE)
+            .filter(key => key.startsWith("gestione-personale-") && key !== CACHE)
             .map(key => caches.delete(key))
         )
       )
