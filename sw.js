@@ -1,4 +1,4 @@
-const CACHE = "gestione-personale-v214";
+const CACHE = "gestione-personale-v218";
 
 const SHELL = [
   "./",
@@ -9,6 +9,9 @@ const SHELL = [
   "./auth.js",
   "./app.js",
   "./manifest.json",
+  "./fonts/bricolage.woff2",
+  "./fonts/hanken.woff2",
+  "./fonts/sofia-xcond.woff2",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
 ];

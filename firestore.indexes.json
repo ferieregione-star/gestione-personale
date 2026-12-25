@@ -1,1 +1,11 @@
-{"indexes":[{"collectionGroup":"exSw","queryScope":"COLLECTION","fields":[{"fieldPath":"sectorId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]},{"collectionGroup":"exSw","queryScope":"COLLECTION","fields":[{"fieldPath":"areaId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]}],"fieldOverrides":[]}
+{
+  "indexes": [
+    {"collectionGroup":"events","queryScope":"COLLECTION","fields":[{"fieldPath":"sectorId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]},
+    {"collectionGroup":"events","queryScope":"COLLECTION","fields":[{"fieldPath":"areaId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]},
+    {"collectionGroup":"exSw","queryScope":"COLLECTION","fields":[{"fieldPath":"sectorId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]},
+    {"collectionGroup":"exSw","queryScope":"COLLECTION","fields":[{"fieldPath":"areaId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]},
+    {"collectionGroup":"exSw","queryScope":"COLLECTION","fields":[{"fieldPath":"userId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]},
+    {"collectionGroup":"exSwPublic","queryScope":"COLLECTION","fields":[{"fieldPath":"sectorId","order":"ASCENDING"},{"fieldPath":"date","order":"ASCENDING"}]}
+  ],
+  "fieldOverrides": []
+}

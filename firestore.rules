@@ -1,73 +1,202 @@
 rules_version = '2';
+// Gestione Personale v218
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ---------- Chi sta operando ----------
     function signedIn() { return request.auth != null; }
-    function profile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
-    function approved() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && profile().approved == true; }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function profile() { return get(userPath(request.auth.uid)).data; }
+    function approved() { return signedIn() && exists(userPath(request.auth.uid)) && profile().approved == true; }
     function admin() { return approved() && profile().role == 'admin'; }
-    function canEdit(targetUid) {
-      return approved() && exists(/databases/$(database)/documents/users/$(targetUid)) &&
-        (admin() ||
-         (profile().role == 'employee' && request.auth.uid == targetUid) ||
-         (profile().role == 'sector_manager' &&
-          get(/databases/$(database)/documents/users/$(targetUid)).data.areaId in profile().editableAreaIds));
+
+    // ---------- Cosa può vedere ----------
+    // admin: tutto; dirigente: i propri settori; referente: le aree assegnate; dipendente: il proprio settore.
+    function inScope(data) {
+      return approved() && (profile().role == 'admin' ||
+        (profile().role == 'viewer' && data.sectorId in profile().visibleSectorIds) ||
+        (profile().role == 'sector_manager' && data.areaId in profile().editableAreaIds) ||
+        (profile().role == 'employee' && data.sectorId == profile().sectorId));
     }
-    function worker(targetUid) {
-      return get(/databases/$(database)/documents/users/$(targetUid)).data.role in ['employee','sector_manager'];
+
+    // ---------- Cosa può modificare ----------
+    // Il dirigente non compare: non modifica nulla.
+    function canEdit(uid) {
+      return approved() && (profile().role == 'admin' ||
+        (profile().role == 'employee' && request.auth.uid == uid) ||
+        (profile().role == 'sector_manager' && get(userPath(uid)).data.areaId in profile().editableAreaIds));
     }
+    function worker(uid) { return profile().role == 'admin' || get(userPath(uid)).data.role in ['employee', 'sector_manager']; }
     function matchesTarget(data) {
-      return data.userId is string && data.date is string &&
-        exists(/databases/$(database)/documents/users/$(data.userId)) &&
-        data.areaId == get(/databases/$(database)/documents/users/$(data.userId)).data.areaId &&
-        data.sectorId == get(/databases/$(database)/documents/users/$(data.userId)).data.sectorId;
+      return data.areaId == get(userPath(data.userId)).data.areaId && data.sectorId == get(userPath(data.userId)).data.sectorId;
     }
-    match /sectors/{id} { allow read: if signedIn(); allow write: if admin(); }
-    match /areas/{id} { allow read: if signedIn(); allow write: if admin(); }
+
+    // ---------- Date ----------
+    function toDate(s) { return timestamp.date(int(s.split('-')[0]), int(s.split('-')[1]), int(s.split('-')[2])); }
+    function validDate(s) { return s is string && s.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
+    function weekday(s) { return toDate(s).dayOfWeek() <= 5; }
+    function mondayOf(monday, s) {
+      return validDate(monday) && toDate(monday) == toDate(s) - duration.value(toDate(s).dayOfWeek() - 1, 'd');
+    }
+
+    // ---------- Settori e aree ----------
+    // Lettura pubblica: servono nel modulo di registrazione, prima dell'accesso. Contengono solo nomi.
+    match /sectors/{id} { allow read: if true; allow write: if admin(); }
+    match /areas/{id} { allow read: if true; allow write: if admin(); }
+
+    // ---------- Causali ----------
+    // Mai cancellate: si disattivano, così lo storico resta leggibile.
+    match /causali/{id} {
+      allow read: if approved();
+      allow create, update: if admin() && id.matches('^[a-z0-9]{2,8}$') &&
+        !(id in ['present', 'blocked', 'smart', 'sw', 'c01', 'c02', 'f14', 'ferie', 'malattia', 'a01', 'permesso']) &&
+        request.resource.data.active is bool &&
+        request.resource.data.color.matches('^#[0-9a-fA-F]{6}$') &&
+        request.resource.data.description is string && request.resource.data.description.size() <= 60;
+      allow delete: if false;
+    }
+    function causalePath(t) { return /databases/$(database)/documents/causali/$(t); }
+    function causaleActive(t) {
+      return t in ['present', 'smart', 'c01', 'c02', 'f14'] ||
+        (exists(causalePath(t)) ? get(causalePath(t)).data.active == true : t in ['a14', 'altro']);
+    }
+
+    // ---------- Utenti ----------
     match /users/{id} {
-      allow create: if signedIn() && request.auth.uid == id && request.resource.data.approved == false && request.resource.data.role in ['employee','sector_manager','viewer'];
-      allow read: if approved() || (signedIn() && request.auth.uid == id);
-      allow update: if admin() || (approved() && request.auth.uid == id && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','surname','initials'])) || (approved() && profile().role == 'sector_manager' && resource.data.areaId in profile().editableAreaIds && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','surname','initials']));
+      function areaOk(d) {
+        return exists(/databases/$(database)/documents/areas/$(d.areaId)) &&
+          get(/databases/$(database)/documents/areas/$(d.areaId)).data.sectorId == d.sectorId &&
+          get(/databases/$(database)/documents/areas/$(d.areaId)).data.get('hidden', false) != true;
+      }
+      // Chi si registra crea solo il proprio profilo: mai approvato, mai admin, saldi a zero, nessun limite SW.
+      function registrationOk(d) {
+        return d.keys().hasOnly(['email', 'name', 'surname', 'role', 'sectorId', 'areaId', 'visibleSectorIds', 'editableAreaIds', 'c01', 'c02', 'f14', 'approved', 'initials', 'color']) &&
+          d.approved == false && d.role in ['employee', 'sector_manager', 'viewer'] &&
+          d.email == request.auth.token.email &&
+          d.name is string && d.name.size() > 0 && d.name.size() <= 60 &&
+          d.surname is string && d.surname.size() > 0 && d.surname.size() <= 60 &&
+          d.initials is string && d.initials.size() <= 4 && d.color.matches('^#[0-9a-fA-F]{6}$') &&
+          d.c01 == 0 && d.c02 == 0 && d.f14 == 0 &&
+          exists(/databases/$(database)/documents/sectors/$(d.sectorId)) &&
+          d.visibleSectorIds == [d.sectorId] &&
+          ((d.role == 'viewer' && d.areaId == '' && d.editableAreaIds == []) ||
+           (d.role == 'employee' && d.editableAreaIds == [] && areaOk(d)) ||
+           (d.role == 'sector_manager' && d.editableAreaIds is list && d.editableAreaIds.size() <= 10 && d.areaId in d.editableAreaIds && areaOk(d)));
+      }
+      allow create: if signedIn() && request.auth.uid == id && registrationOk(request.resource.data);
+      allow read: if admin() || (approved() && resource.data.approved == true && inScope(resource.data)) || (signedIn() && request.auth.uid == id);
+      // Ruolo, approvazione, area, saldi e limite SW: solo Super Admin.
+      // Avatar: ognuno solo il proprio, e solo se il Super Admin lo permette nel settore.
+      function avatarOk(d) {
+        return d.keys().hasOnly(['sex', 'hair', 'color', 'beard', 'glasses', 'skin', 'shirt']) &&
+          d.sex in ['f', 'm'] && d.hair in ['corti', 'caschetto', 'lunghi', 'ricci', 'raccolti', 'calvo'] &&
+          d.color in ['nero', 'castano', 'biondo', 'rosso', 'grigio'] && d.beard in ['no', 'corta', 'lunga', 'baffi'] &&
+          d.glasses is bool && d.skin in [0, 1, 2, 3, 4] && d.shirt in [0, 1, 2, 3, 4, 5];
+      }
+      function ownAvatar(d) {
+        return approved() && request.auth.uid == id &&
+          d.diff(resource.data).affectedKeys().hasOnly(['avatarOn', 'avatar']) && d.avatarOn is bool &&
+          get(/databases/$(database)/documents/sectors/$(d.sectorId)).data.get('avatars', false) == true &&
+          (!('avatar' in d) || avatarOk(d.avatar));
+      }
+      allow update: if admin() || ownAvatar(request.resource.data);
       allow delete: if admin();
     }
-    function validRemoval(id) {
-      let rid = request.resource.data.removalId;
-      let path = /databases/$(database)/documents/exSw/$(rid);
-      return rid is string && !exists(path) && existsAfter(path) &&
-        getAfter(path).data.eventId == id && getAfter(path).data.at == request.time &&
-        getAfter(path).data.actorUid == request.auth.uid;
+
+    // ---------- Assenze e smart working ----------
+    match /events/{id} {
+      function weekDoc(d) { return getAfter(/databases/$(database)/documents/smartWeeks/$(d.userId + '_' + d.week)).data; }
+      function wasSmart() { return resource != null && resource.data.type == 'smart'; }
+      // Inserimento SW: la settimana deve essere quella giusta e contenere il giorno. Il limite è verificato in smartWeeks.
+      function smartIn(d) {
+        return d.createdAt == request.time && mondayOf(d.week, d.date) && d.date in weekDoc(d).days && weekDoc(d).updatedAt == request.time;
+      }
+      // Uscita da SW: nella stessa operazione servono lo storico con il motivo e l'aggiornamento della settimana.
+      function smartOut(d) {
+        let removal = /databases/$(database)/documents/exSw/$(d.removalId);
+        return mondayOf(d.week, d.date) && !(d.date in weekDoc(d).days) &&
+          getAfter(removal).data.eventId == id && getAfter(removal).data.at == request.time;
+      }
+      function writeOk(d) {
+        return d.keys().hasOnly(['date', 'userId', 'type', 'sectorId', 'areaId', 'updatedBy', 'updatedAt', 'createdAt', 'removalId', 'week']) &&
+          validDate(d.date) && weekday(d.date) && id == d.date + '_' + d.userId &&
+          d.updatedBy == request.auth.uid && d.updatedAt == request.time &&
+          canEdit(d.userId) && worker(d.userId) && matchesTarget(d) && causaleActive(d.type) &&
+          (d.type == 'smart' ? (!wasSmart() && smartIn(d)) : (!wasSmart() || smartOut(d)));
+      }
+      // Il giorno ancora vuoto si può leggere solo per le persone che si possono modificare.
+      allow get: if (resource == null && canEdit(id.split('_')[1])) || inScope(resource.data);
+      allow list: if inScope(resource.data);
+      allow create, update: if writeOk(request.resource.data);
+      allow delete: if admin() && !wasSmart();
     }
+
+    // Giorni SW della settimana: protegge il limite personale anche con inserimenti simultanei.
+    match /smartWeeks/{id} {
+      function eventAfter(d) { return getAfter(/databases/$(database)/documents/events/$(d.lastDate + '_' + d.userId)).data; }
+      function swLimit(d) { return get(userPath(d.userId)).data.get('swDaysPerWeek', 1); }
+      // Documenti delle versioni precedenti alla v218 non hanno l'elenco dei giorni.
+      function daysBefore() { return resource == null ? null : resource.data.get('days', null); }
+      function onlyLastDateChanged(d) {
+        return daysBefore() == null ||
+          (daysBefore().toSet().difference(d.days.toSet()).union(d.days.toSet().difference(daysBefore().toSet()))).difference([d.lastDate].toSet()).size() == 0;
+      }
+      function writeOk(d) {
+        return d.keys().hasOnly(['userId', 'week', 'days', 'lastDate', 'updatedBy', 'updatedAt']) &&
+          id == d.userId + '_' + d.week && canEdit(d.userId) &&
+          d.updatedBy == request.auth.uid && d.updatedAt == request.time &&
+          d.days is list && validDate(d.lastDate) && mondayOf(d.week, d.lastDate) && (admin() || onlyLastDateChanged(d)) &&
+          eventAfter(d).updatedAt == request.time &&
+          (d.lastDate in d.days ? (eventAfter(d).type == 'smart' && d.days.size() <= swLimit(d)) : eventAfter(d).type != 'smart');
+      }
+      allow get: if (resource == null && canEdit(id.split('_')[0])) || canEdit(resource.data.userId);
+      allow list, delete: if admin();
+      allow create, update: if writeOk(request.resource.data);
+    }
+
+    // ---------- Storico "Ex SW" ----------
+    // Documento completo (motivo e operatore): interessato, referente, dirigente, admin.
     match /exSw/{id} {
-      allow read: if approved() && (admin() ||
-        (profile().role == 'viewer' && resource.data.sectorId in profile().visibleSectorIds) ||
-        (profile().role == 'sector_manager' && resource.data.areaId in profile().editableAreaIds) ||
-        (profile().role == 'employee' && resource.data.sectorId == profile().sectorId));
-      allow create: if approved() && request.resource.data.keys().hasOnly(['date','userId','sectorId','areaId','name','actorUid','actorName','reason','at','eventId']) &&
-        canEdit(request.resource.data.userId) && request.resource.data.actorUid == request.auth.uid &&
-        request.resource.data.at == request.time && request.resource.data.reason is string &&
-        request.resource.data.reason.size() >= 5 && request.resource.data.reason.size() <= 1000 &&
-        request.resource.data.reason.matches('.*[^\\s].*') &&
+      allow read: if approved() && (profile().role == 'employee' ? resource.data.userId == request.auth.uid : inScope(resource.data));
+      allow create: if canEdit(request.resource.data.userId) &&
+        request.resource.data.keys().hasOnly(['date', 'userId', 'sectorId', 'areaId', 'name', 'actorUid', 'actorName', 'reason', 'at', 'eventId']) &&
+        request.resource.data.actorUid == request.auth.uid && request.resource.data.at == request.time &&
+        request.resource.data.reason is string && request.resource.data.reason.size() >= 5 && request.resource.data.reason.size() <= 1000 &&
+        request.resource.data.reason.trim().size() >= 5 &&
         request.resource.data.eventId == request.resource.data.date + '_' + request.resource.data.userId &&
         get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.type == 'smart' &&
         get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.sectorId == request.resource.data.sectorId &&
         get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.areaId == request.resource.data.areaId &&
         getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.type != 'smart' &&
-        getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.removalId == id;
+        getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.removalId == id &&
+        existsAfter(/databases/$(database)/documents/exSwPublic/$(id));
       allow update, delete: if false;
     }
-    match /events/{id} {
-      allow read: if approved();
-      allow create, update: if canEdit(request.resource.data.userId) && worker(request.resource.data.userId) && matchesTarget(request.resource.data) && id == request.resource.data.date + '_' + request.resource.data.userId && request.resource.data.updatedBy == request.auth.uid && request.resource.data.updatedAt == request.time && (!exists(/databases/$(database)/documents/events/$(id)) || resource.data.type != 'smart' || request.resource.data.type == 'smart' || validRemoval(id));
-      allow delete: if canEdit(resource.data.userId) && worker(resource.data.userId) && resource.data.type != 'smart';
+    // Estratto per i colleghi: solo nome e ora.
+    match /exSwPublic/{id} {
+      allow read: if inScope(resource.data);
+      allow create: if approved() &&
+        request.resource.data.keys().hasOnly(['date', 'userId', 'sectorId', 'areaId', 'name', 'at']) &&
+        getAfter(/databases/$(database)/documents/exSw/$(id)).data.diff(request.resource.data).affectedKeys().hasOnly(['actorUid', 'actorName', 'reason', 'eventId']) &&
+        (getAfter(/databases/$(database)/documents/exSw/$(id)).data.actorUid == request.auth.uid || admin());
+      allow update, delete: if false;
     }
-    match /eventChanges/{id} {
-      allow read, update, delete: if false;
-      allow create: if approved() && request.resource.data.keys().hasAll(['action','eventId','date','userId','areaId','sectorId','oldType','newType','actorUid','at']) && request.resource.data.keys().hasOnly(['action','eventId','date','userId','areaId','sectorId','oldType','newType','actorUid','at']) && request.resource.data.action in ['created','updated','deleted'] && request.resource.data.actorUid == request.auth.uid && request.resource.data.at == request.time && matchesTarget(request.resource.data) && canEdit(request.resource.data.userId) && worker(request.resource.data.userId) && request.resource.data.eventId == request.resource.data.date + '_' + request.resource.data.userId && ((request.resource.data.action == 'deleted' && !existsAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId))) || (request.resource.data.action in ['created','updated'] && existsAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)) && getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.type == request.resource.data.newType && getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.updatedBy == request.auth.uid && getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.updatedAt == request.time));
+
+    // ---------- Richieste, registro, configurazione ----------
+    match /requests/{id} {
+      allow read: if admin() || (approved() && resource.data.userId == request.auth.uid);
+      allow create: if approved() && request.resource.data.userId == request.auth.uid && request.resource.data.status == 'pending' &&
+        request.resource.data.type == 'password' &&
+        request.resource.data.keys().hasOnly(['type', 'userId', 'userName', 'email', 'status', 'createdAt']);
+      allow update, delete: if admin();
     }
-    match /smartWeeks/{id} { allow read: if approved(); allow create, update: if canEdit(request.resource.data.userId); allow delete: if canEdit(resource.data.userId); }
-    match /notifications/{id} { allow read, write: if admin(); }
-    match /requests/{id} { allow read: if admin() || (approved() && resource.data.userId == request.auth.uid); allow create: if approved() && request.resource.data.userId == request.auth.uid; allow update, delete: if admin(); }
-    match /audit/{id} { allow read: if admin(); allow create: if approved() && request.resource.data.byUid == request.auth.uid; allow update, delete: if false; }
+    match /audit/{id} {
+      allow read: if admin();
+      allow create: if approved() && request.resource.data.byUid == request.auth.uid && request.resource.data.text is string && request.resource.data.text.size() <= 500;
+      allow update, delete: if false;
+    }
     match /meta/{id} { allow read, write: if admin(); }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

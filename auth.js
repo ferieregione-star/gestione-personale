@@ -1,5 +1,5 @@
 
-/* Gestione Personale v205 - Firebase Authentication + OneSignal */
+/* Gestione Personale v218 - Firebase Authentication + OneSignal */
 
 let firebaseAuth = null;
 let authReady = false;
@@ -32,8 +32,14 @@ function initFirebaseAuth() {
       adminUser = null;
       privateListenersAttached = false;
       accessProfile = null;
+      cloudReady = false;
+      profileMissing = false;
+      unsubscribers.forEach(function (stop) { stop(); });
+      unsubscribers = [];
+      loadedEventMonths.clear();
 
-      if (page !== "register" && page !== "forgot") {
+      // Il modulo già aperto non si ridisegna: si perderebbero testo e messaggi.
+      if (page !== "register" && page !== "forgot" && !document.getElementById("lEmail")) {
         renderLogin();
       }
 
@@ -46,7 +52,9 @@ function initFirebaseAuth() {
 
     await waitForCloudProfile(authUser.uid);
 
-    var profile = db.users.find(function (u) {
+    if (!firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== authUser.uid) return;
+
+    var profile = profileMissing ? null : db.users.find(function (u) {
       return u.id === authUser.uid;
     });
 
@@ -129,27 +137,16 @@ async function seedConfigurationIfNeeded() {
   }
 }
 
-function waitForCloudProfile(uidValue) {
-  if (
-    db.users.some(function (u) {
-      return u.id === uidValue;
-    })
-  ) {
-    return Promise.resolve();
-  }
-
+/* Aspetta il profilo aggiornato dal server; se la rete non risponde
+   usa la copia locale della stessa persona. */
+function waitForCloudProfile() {
   return new Promise(function (resolve) {
     var elapsed = 0;
 
     var timer = setInterval(function () {
       elapsed += 100;
 
-      if (
-        db.users.some(function (u) {
-          return u.id === uidValue;
-        }) ||
-        elapsed >= 5000
-      ) {
+      if (cloudReady || profileMissing || elapsed >= 8000) {
         clearInterval(timer);
         resolve();
       }
@@ -171,7 +168,7 @@ function selectInitialContext(u) {
               return x.id === aid;
             });
 
-            return a && a.sectorId;
+            return a && a.hidden !== true && a.sectorId;
           })
           .filter(Boolean)
       )
@@ -181,11 +178,14 @@ function selectInitialContext(u) {
 
   } else {
     selectedSectorId =
-      u.role === "admin" ? "prevenzione" : u.sectorId;
+      u.role === "admin" ? firstSectorId() : u.sectorId;
   }
 
   selectedAreaFilter = "all";
-  selectedPlanArea = "all";
+}
+
+function firstSectorId() {
+  return sectorById("prevenzione") ? "prevenzione" : (db.sectors[0] || {}).id;
 }
 
 function authErrorMessage(error) {
@@ -213,6 +213,10 @@ function authErrorMessage(error) {
 
   if (code === "auth/too-many-requests") {
     return "Troppi tentativi. Riprova più tardi.";
+  }
+
+  if (code === "auth/network-request-failed") {
+    return "Connessione assente. Riprova.";
   }
 
   return "Operazione non riuscita. Riprova.";

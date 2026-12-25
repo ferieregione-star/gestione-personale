@@ -1,5 +1,5 @@
 /* =========================================================
-   Gestione Personale v204 - core dati sicuro
+   Gestione Personale v218 - core dati sicuro
    Architettura: Firestore con collezioni separate
      sectors/{id}, areas/{id}, users/{id}, events/{YYYY-MM-DD},
      notifications/{id} (solo admin), requests/{id}, audit/{id}, meta/config
@@ -7,25 +7,44 @@
    Local cache in localStorage per avvio offline/veloce.
    ========================================================= */
 
-const VERSION = "v211";
+const VERSION = "v218";
 const STORE = "gestione_personale_v200";
 const DATA_SCHEMA_VERSION = 200;
 
-const STATUS = {
-  present:{label:"In servizio", short:"S", cls:"present", color:"#16a34a"},
-  smart:{label:"SW - Smart working", short:"SW", cls:"smart", color:"#2563eb"},
-  c01:{label:"C01 - Ferie anno attuale", short:"C01", cls:"ferie", color:"#f97316"},
-  c02:{label:"C02 - Ferie anno precedente", short:"C02", cls:"ferie", color:"#ca8a04"},
-  f14:{label:"F14 - Festività soppresse", short:"F14", cls:"permesso", color:"#7c3aed"},
-  a14:{label:"A14 - Missione", short:"A14", cls:"missione", color:"#00b84a"},
-  altro:{label:"ALTRO", short:"ALT", cls:"altro", color:"#ffffff"}
+/* Causali di base. Quelle create dal Super Admin stanno in causali/{codice}
+   e vengono aggiunte a STATUS da rebuildStatus(). */
+const BASE_STATUS = {
+  present:{label:"In ufficio", desc:"In ufficio", short:"S", color:"#474E57"},
+  smart:{label:"SW - Smart working", desc:"Smart working", short:"SW", color:"#2563EB", fixed:true},
+  c01:{label:"C01 - Ferie anno attuale", desc:"Ferie anno attuale", short:"C01", color:"#F97316", fixed:true},
+  c02:{label:"C02 - Ferie anno precedente", desc:"Ferie anno precedente", short:"C02", color:"#E0B01C", fixed:true},
+  f14:{label:"F14 - Festività soppresse", desc:"Festività soppresse", short:"F14", color:"#A583F5", fixed:true},
+  a14:{label:"A14 - Missione", desc:"Missione", short:"A14", color:"#00B84A"},
+  altro:{label:"ALTRO", desc:"Altro", short:"ALTRO", color:"#A99CAD"}
 };
-/* Colore dell'icona SW in base all'area della persona:
-   Prevenzione/Territorio -> blu, Veterinaria/Convenzionata -> verde */
-function smartColorForArea(areaId){
-  if(areaId==="vet"||areaId==="conv") return "#16a34a";
-  return "#2563eb";
+let STATUS = Object.assign({}, BASE_STATUS);
+/* Codici che non possono essere creati: hanno già un significato nei dati. */
+const RESERVED_CODES = ["present","blocked","smart","sw","ferie","malattia","a01","permesso","altro","a14","c01","c02","f14"];
+function validColor(c){ return /^#[0-9a-fA-F]{6}$/.test(c||""); }
+function rebuildStatus(){
+  var out={};
+  Object.keys(BASE_STATUS).forEach(function(k){ out[k]=Object.assign({active:true},BASE_STATUS[k]); });
+  (db.causali||[]).forEach(function(c){
+    if(out[c.id]){ if(!out[c.id].fixed) out[c.id].active=c.active!==false; return; }
+    var code=String(c.code||c.id).toUpperCase();
+    out[c.id]={label:code+" - "+(c.description||""), desc:c.description||code, short:code, color:validColor(c.color)?c.color:"#A99CAD", custom:true, active:c.active!==false};
+  });
+  STATUS=out;
 }
+function statusOf(st){ return STATUS[st]||{label:String(st).toUpperCase(),desc:"Causale non disponibile",short:String(st).toUpperCase(),color:"#A99CAD",active:false}; }
+function insertCodes(withSmart){ return Object.keys(STATUS).filter(function(k){return k!=="present"&&STATUS[k].active!==false&&(withSmart||k!=="smart");}); }
+function luminance(hex){
+  var v=[1,3,5].map(function(i){var c=parseInt(hex.slice(i,i+2),16)/255;return c<=.03928?c/12.92:Math.pow((c+.055)/1.055,2.4);});
+  return .2126*v[0]+.7152*v[1]+.0722*v[2];
+}
+/* Bianco sui colori scuri, #2A1033 su quelli chiari. */
+function textOn(hex){ var l=luminance(hex); return 1.05/(l+.05) >= (l+.05)/(luminance("#2A1033")+.05) ? "#FFFFFF" : "#2A1033"; }
+function colorDistance(a,b){ return Math.sqrt([1,3,5].reduce(function(t,i){var d=parseInt(a.slice(i,i+2),16)-parseInt(b.slice(i,i+2),16);return t+d*d;},0)); }
 const ROLE_LABELS = {admin:"Super admin", employee:"Dipendente", viewer:"Dirigente", sector_manager:"Referente"};
 
 const INITIAL_SECTORS = [
@@ -34,7 +53,7 @@ const INITIAL_SECTORS = [
 ];
 const INITIAL_AREAS = [
   {id:"prev", sectorId:"prevenzione", name:"Prevenzione", color:"#2563eb"},
-  {id:"vet", sectorId:"prevenzione", name:"Veterinaria", color:"#dc2626"},
+  {id:"vet", sectorId:"prevenzione", name:"Veterinaria", color:"#dc2626", hidden:true},
   {id:"terr", sectorId:"territorio", name:"Territorio", color:"#2563eb"},
   {id:"conv", sectorId:"territorio", name:"Convenzionata", color:"#dc2626"}
 ];
@@ -46,7 +65,9 @@ let db = {
   users:[],
   events:{},
   eventMeta:{},
-  exSw:{},
+  causali:[],
+  exSwFull:{},
+  exSwPub:{},
   notifications:[],
   requests:[],
   audit:[],
@@ -56,37 +77,31 @@ let db = {
 
 let currentUser = null;
 let adminUser = null;
-let mobileMenuOpen = false;
-let navStack = [];
-let planModalOpen = false;
-let selectedPlanDate = null;
-let selectedPlanSectorId = null;
-let selectedPlanAreaForModal = null;
 let page = "calendar";
-let selectedDate = todayStr();
+let selectedDate = defaultDay();
 let viewYear = Number(selectedDate.slice(0,4));
 let viewMonth = Number(selectedDate.slice(5,7)) - 1;
-let modalOpen = false;
 let selectedSectorId = "prevenzione";
 let selectedAreaFilter = "all";
 let selectedEmployeeId = null;
 let selectedPlanPeriod = "estate";
-let selectedPlanArea = "all";
-let insertOpen = false;
-let insertUserId = null;
-let insertCode = null;
-let insertError = "";
-const INSERT_CODES = ["c01","c02","f14","a14","smart","altro"];
 /* ---------- Icone SVG minimali ---------- */
 const ICONS = {
   calendar:'<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16"/><path d="M8 3v4M16 3v4"/>',
-  beach:'<path d="M2 12h20M12 2v10"/><path d="M6 7c1-2 3-3 6-3s5 1 6 3"/><path d="M10 22c0-3 1-4 2-4s2 1 2 4"/>',
+  beach:'<path d="M3 12a9 9 0 0 1 18 0z"/><path d="M12 3c-3 2-4 5.500-4 9M12 3c3 2 4 5.500 4 9M12 12v8M7.500 20h9"/>',
   user:'<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.5 3-6 7-6s7 2.5 7 6"/>',
   users:'<circle cx="8" cy="8" r="3"/><path d="M2 20c0-3 2.5-5 6-5s6 2 6 5"/><path d="M16 6c1.5.5 2.5 1.8 2.5 3.2S17.5 12 16 12.4"/><path d="M18 16c2 .5 4 2 4 4"/>',
   plus:'<path d="M12 5v14M5 12h14"/>',
   settings:'<circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12"/>',
   bell:'<path d="M6 10a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10.5 20a1.5 1.5 0 0 0 3 0"/>',
   chart:'<path d="M4 20h16"/><path d="M7 20v-6M12 20V8M17 20v-3"/>',
+  tag:'<path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="8.5" r="1.3"/>',
+  building:'<path d="M4 21V4h11v17M15 9h5v12M2 21h20"/><path d="M7.5 8h1M10.5 8h1M7.5 12h1M10.5 12h1M7.5 16h1M10.5 16h1"/>',
+  history:'<path d="M4 12a8 8 0 1 0 2.5-5.8"/><path d="M4 4v4h4"/><path d="M12 8v4l3 2"/>',
+  left:'<path d="M19 12H5M11 6l-6 6 6 6"/>', right:'<path d="M5 12h14M13 6l6 6-6 6"/>',
+  close:'<path d="M6 6l12 12M18 6L6 18"/>',
+  swap:'<path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7 7 0 0 1 11.6-2L20 9M4 15l2.9 3A7 7 0 0 0 18.5 16"/>',
+  print:'<path d="M7 9V3h10v6M7 17H4V9h16v8h-3"/><path d="M7 14h10v7H7z"/>',
   key:'<circle cx="7.5" cy="14.5" r="3.5"/><path d="M10.5 11.5L19 3"/><path d="M17 5l2 2"/>',
   warning:'<path d="M10.3 3.3 2 19h20L13.7 3.3a2 2 0 0 0-3.4 0z"/><line x1="12" y1="10" x2="12" y2="14"/><circle cx="12" cy="17" r=".6" fill="currentColor" stroke="none"/>'
 };
@@ -96,7 +111,11 @@ function icon(name,extraClass){
 
 const app = document.getElementById("app");
 
-function todayStr(){ return new Date().toISOString().slice(0,10); }
+/* Data locale (mai UTC): in Italia toISOString sposta il giorno. */
+function isoLocal(d){ return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
+function todayStr(){ return isoLocal(new Date()); }
+/* Il calendario mostra solo lunedì-venerdì: nel fine settimana si parte dal lunedì. */
+function defaultDay(){ var d=new Date(), g=d.getDay(); if(g===6)d.setDate(d.getDate()+2); if(g===0)d.setDate(d.getDate()+1); return isoLocal(d); }
 
 /* ---------- Helper generici ---------- */
 function uid(prefix){ prefix = prefix || "id"; return prefix+"-"+Date.now()+"-"+Math.floor(Math.random()*9999); }
@@ -106,34 +125,22 @@ function addIfAbsent(arr,item,prepend){
 }
 function fmt(date){ return date.split("-").reverse().join("/"); }
 function htmlEscape(v){return String(v==null?"":v).replace(/[&<>"']/g,function(c){return({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c];});}
-function fullName(u){ return htmlEscape((u.name + " " + (u.surname||"")).trim()); }
-function sortByName(a,b){ return fullName(a).localeCompare(fullName(b),"it",{sensitivity:"base"}); }
+function plainName(u){ return ((u.name||"") + " " + (u.surname||"")).trim(); }
+function fullName(u){ return htmlEscape(plainName(u)); }
+function sortByName(a,b){ return plainName(a).localeCompare(plainName(b),"it",{sensitivity:"base"}); }
 function roleLabel(r){ return ROLE_LABELS[r]||r; }
 function sectorName(id){ return htmlEscape(id==="*" ? "Tutti" : ((db.sectors.find(function(s){return s.id===id;})||{}).name || id)); }
-function areaName(id){ return htmlEscape((id==="all"||id==="*") ? "Tutte" : ((db.areas.find(function(a){return a.id===id;})||{}).name || id)); }
+function areaName(id){ return !id ? "—" : htmlEscape((id==="all"||id==="*") ? "Tutte" : ((db.areas.find(function(a){return a.id===id;})||{}).name || id)); }
 function areaColor(id){ var a=db.areas.find(function(x){return x.id===id;}); return a ? a.color : "#64748b"; }
 function sectorById(id){ return db.sectors.find(function(s){return s.id===id;}); }
 function isAreaVisible(areaId){
   if(!areaId || areaId==="*" || areaId==="all")return true;
-  if(currentUser && currentUser.role==="admin")return true;
   var area=db.areas.find(function(a){return a.id===areaId;});
   return !!area && area.hidden!==true;
 }
-function areasOfSector(sectorId){ return db.areas.filter(function(a){return a.sectorId===sectorId && isAreaVisible(a.id);}); }
-function visibleAreaUsers(users){return users.filter(function(u){return isAreaVisible(u.areaId);});}
+/* Solo le aree attive: quelle spente restano gestibili da "Settori e aree". */
+function areasOfSector(sectorId){ return db.areas.filter(function(a){return a.sectorId===sectorId && a.hidden!==true;}); }
 
-function abbreviatePart(part){
-  part=(part||"").trim();
-  if(!part) return "";
-  if(part.length>8) return part.slice(0,8)+".";
-  return part;
-}
-function shortPersonName(u){
-  var names=(u.name||"").trim().split(/\s+/).filter(Boolean);
-  var surnames=(u.surname||"").trim().split(/\s+/).filter(Boolean);
-  var initials=names.map(function(x){return x[0].toUpperCase()+".";}).join(" ");
-  return [initials, surnames.join(" ")].filter(Boolean).join(" ");
-}
 function createInitialsForUser(name,surname){
   var a=(name||"").trim()[0]||"", b=(surname||"").trim()[0]||"";
   return (a+b).toUpperCase() || "??";
@@ -144,17 +151,25 @@ function dateKey(day){ return viewYear+"-"+String(viewMonth+1).padStart(2,"0")+"
 function monthName(){ return new Date(viewYear,viewMonth,1).toLocaleDateString("it-IT",{month:"long",year:"numeric"}).replace(/^./,function(c){return c.toUpperCase();}); }
 function daysInMonth(){ return new Date(viewYear,viewMonth+1,0).getDate(); }
 function monthKeyOf(date){ return date.slice(0,7); }
+const holidaysCache={};
 function holidaysFor(y){
+  if(holidaysCache[y]) return holidaysCache[y];
   var h={};
   [["01-01","Capodanno"],["01-06","Epifania"],["04-25","Festa della Liberazione"],
    ["05-01","Festa dei Lavoratori"],["06-02","Festa della Repubblica"],["08-15","Ferragosto"],
    ["11-01","Tutti i Santi"],["12-08","Immacolata"],["12-25","Natale"],["12-26","Santo Stefano"]
   ].forEach(function(pair){h[y+"-"+pair[0]]=pair[1];});
-  h[y+"-07-16"]="Festa patronale San Vitaliano";
-  var a=y%19,b=Math.floor(y/100),c=y%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),hh=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-hh-k)%7,m=Math.floor((a+11*hh+22*l)/451),em=Math.floor((hh+l-7*m+114)/31),ed=((hh+l-7*m+114)%31)+1;
-  var easter=new Date(y,em-1,ed+1);
-  h[easter.getFullYear()+"-"+String(easter.getMonth()+1).padStart(2,"0")+"-"+String(easter.getDate()).padStart(2,"0")]="Lunedì dell’Angelo";
+  h[y+"-07-16"]="San Vitaliano";
+  // San Francesco d'Assisi: di nuovo festivo nazionale dal 2026.
+  if(y>=2026) h[y+"-10-04"]="San Francesco";
+  var e=easterSunday(y); e.setDate(e.getDate()+1);
+  h[isoLocal(e)]="Lunedì dell’Angelo";
+  holidaysCache[y]=h;
   return h;
+}
+function easterSunday(y){
+  var a=y%19,b=Math.floor(y/100),c=y%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),hh=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-hh-k)%7,m=Math.floor((a+11*hh+22*l)/451),em=Math.floor((hh+l-7*m+114)/31),ed=((hh+l-7*m+114)%31)+1;
+  return new Date(y,em-1,ed);
 }
 function isWeekend(date){ var d=new Date(date+"T00:00:00").getDay(); return d===0||d===6; }
 function isHoliday(date){ return holidaysFor(Number(date.slice(0,4)))[date]; }
@@ -163,7 +178,7 @@ function weekDates(date){
   var d=new Date(date+"T00:00:00"), day=(d.getDay()+6)%7, monday=new Date(d);
   monday.setDate(d.getDate()-day);
   var out=[];
-  for(var i=0;i<5;i++){ var x=new Date(monday); x.setDate(monday.getDate()+i); out.push(x.toISOString().slice(0,10)); }
+  for(var i=0;i<5;i++){ var x=new Date(monday); x.setDate(monday.getDate()+i); out.push(isoLocal(x)); }
   return out;
 }
 
@@ -181,16 +196,9 @@ function eventFor(date,userId){
   return normalizeEventCode((db.events[date] && db.events[date][userId]) || "present");
 }
 function isAbsent(st){ return st!=="present" && st!=="blocked"; }
-function statusTag(st){
-  if(st==="blocked") return '<span class="tag danger-tag">Non lavorativo</span>';
-  var s=STATUS[st]||STATUS.present;
-  return '<span class="tag '+s.cls+'">'+s.label+'</span>';
-}
-
 /* ---------- Permessi ---------- */
 function isWorker(u){ return u.role==="employee" || u.role==="sector_manager"; }
 function canManageUsers(){ return currentUser && currentUser.role==="admin"; }
-function canRegisterColleagues(){ return false; }
 function canModifyUserEvents(userId){
   var u=db.users.find(function(x){return x.id===userId;});
   if(!u||!isWorker(u)) return false;
@@ -208,86 +216,61 @@ function canEditEmployeeData(userId){
 }
 function canEditProtectedData(){ return currentUser.role==="admin"; }
 
+/* Settori che la persona può consultare. */
+function mySectorIds(){
+  if(!currentUser) return [];
+  var ids;
+  if(currentUser.role==="admin") ids=db.sectors.map(function(s){return s.id;});
+  else if(currentUser.role==="viewer") ids=(currentUser.visibleSectorIds||[]).slice();
+  else if(currentUser.role==="sector_manager") ids=(currentUser.editableAreaIds||[]).map(function(aid){var a=db.areas.find(function(x){return x.id===aid;});return a&&a.hidden!==true?a.sectorId:null;});
+  else ids=[currentUser.sectorId];
+  return Array.from(new Set(ids.filter(Boolean)));
+}
+/* Aree attive del settore che la persona può consultare. */
+function myAreas(sectorId){
+  return areasOfSector(sectorId).filter(function(a){return currentUser.role!=="sector_manager"||(currentUser.editableAreaIds||[]).indexOf(a.id)>=0;});
+}
+/* Un referente vede tutte le proprie aree, anche in settori diversi. */
+function inMyScope(u){
+  if(currentUser.role==="admin") return true;
+  if(currentUser.role==="viewer") return (currentUser.visibleSectorIds||[]).indexOf(u.sectorId)>=0;
+  if(currentUser.role==="sector_manager") return (currentUser.editableAreaIds||[]).indexOf(u.areaId)>=0;
+  return u.sectorId===currentUser.sectorId;
+}
 function visibleUsers(includeViewers){
   return db.users.filter(function(u){
     if(!u.approved||u.role==="admin"||!isAreaVisible(u.areaId)) return false;
     if(!includeViewers && !isWorker(u)) return false;
-    if(currentUser.role==="admin") return (selectedSectorId==="all"||u.sectorId===selectedSectorId) && (selectedAreaFilter==="all"||u.areaId===selectedAreaFilter||u.areaId==="*");
-    if(currentUser.role==="viewer"){
-      var allowed=(currentUser.visibleSectorIds||[]).indexOf(u.sectorId)>=0;
-      var sectorOk=!selectedSectorId || selectedSectorId==="all" || selectedSectorId==="*" || u.sectorId===selectedSectorId;
-      var areaOk=!selectedAreaFilter || selectedAreaFilter==="all" || selectedAreaFilter==="*" || u.areaId===selectedAreaFilter || u.areaId==="*";
-      return allowed && sectorOk && areaOk;
-    }
-    return u.sectorId===currentUser.sectorId;
+    if(!inMyScope(u)) return false;
+    return (!selectedSectorId||selectedSectorId==="all"||u.sectorId===selectedSectorId) &&
+           (selectedAreaFilter==="all"||u.areaId===selectedAreaFilter);
   });
 }
 
 /* ---------- Audit / notifiche ---------- */
 function addAudit(text){
-  var entry={id:uid("audit"), at:new Date().toLocaleString("it-IT"), atTs:Date.now(), by:currentUser?fullName(currentUser):"Sistema", text:text};
+  var entry={id:uid("audit"), at:new Date().toLocaleString("it-IT"), atTs:Date.now(), by:adminUser?plainName(adminUser):(currentUser?plainName(currentUser):"Sistema"), text:text};
   db.audit.unshift(entry);
   db.audit=db.audit.slice(0,80);
   queueAuditWrite(entry);
 }
-function pushNotification(opts){
-  // v202: le notifiche sono riservate al Super Admin.
-  // Le notifiche di settore non vengono più salvate né in locale né su Firestore.
-  if(!opts || opts.scope!=="admin") return;
-  var entry={id:uid("note"), text:opts.text, scope:"admin", sectorId:opts.sectorId||null, areaId:opts.areaId||null, type:opts.type||"info", actorId:opts.actorId||(currentUser?currentUser.id:"system"), at:Date.now(), displayAt:new Date().toLocaleString("it-IT")};
-  db.notifications.unshift(entry);
-  db.notifications=db.notifications.slice(0,120);
-  queueNotificationWrite(entry);
-}
 function managesWholeSector(u,sectorId){
   var allAreas=areasOfSector(sectorId).map(function(a){return a.id;});
-  if(allAreas.length===0) return true;
-  return allAreas.every(function(a){return (u.editableAreaIds||[]).indexOf(a)>=0;});
+  return allAreas.length>0 && allAreas.every(function(a){return (u.editableAreaIds||[]).indexOf(a)>=0;});
 }
 function personSectorAreaLabel(u){
+  if(u.role==="viewer") return (u.visibleSectorIds||[]).map(sectorName).join(" e ")||sectorName(u.sectorId);
   if(u.role==="sector_manager"){
-    if(managesWholeSector(u,u.sectorId)) return sectorName(u.sectorId);
     var editable=u.editableAreaIds||[];
     return editable.length ? editable.map(areaName).join(" e ") : areaName(u.areaId);
   }
   return sectorName(u.sectorId)+' / '+areaName(u.areaId);
-}
-function myVisibleSectorIds(){
-  if(!currentUser) return [];
-  if(currentUser.role==="admin") return db.sectors.map(function(s){return s.id;});
-  if(currentUser.role==="viewer") return currentUser.visibleSectorIds||[];
-  if(currentUser.role==="sector_manager"){
-    var eas=currentUser.editableAreaIds||[];
-    return Array.from(new Set(eas.map(function(aid){var a=db.areas.find(function(x){return x.id===aid;});return a?a.sectorId:null;}).filter(Boolean)));
-  }
-  return [currentUser.sectorId];
-}
-function visibleNotifications(){
-  if(!currentUser || currentUser.role!=="admin") return [];
-  return db.notifications.filter(function(n){ return n.scope==="admin"; });
-}
-function unreadCount(){
-  if(!currentUser||currentUser.role!=="admin") return 0;
-  var last=db.lastRead[currentUser.id]||0;
-  return visibleNotifications().filter(function(n){return n.at>last;}).length;
 }
 function pendingAdminCount(){
   if(!currentUser||currentUser.role!=="admin") return 0;
   return pendingRegistrations().length + db.requests.filter(function(r){return r.status==="pending";}).length;
 }
 function pendingRegistrations(){ return db.users.filter(function(u){return !u.approved;}); }
-function markNotificationsRead(){
-  if(!currentUser) return;
-  db.lastRead[currentUser.id]=Date.now();
-  queueMetaWrite();
-}
-
-function notificationText(actor,target,status,date){
-  var action = status==="present" ? "ha cancellato l'assenza" : ("ha inserito/modificato "+((STATUS[status]||{}).label||status));
-  if(actor.id===target.id) return fullName(actor)+" "+action+" per il giorno "+fmt(date);
-  return fullName(actor)+" "+action+" di "+fullName(target)+" per il giorno "+fmt(date);
-}
-
 /* Regole SW: limite personale configurabile dal Super Admin; per area
    massimo due nello stesso giorno e una sola giornata doppia per settimana
    (segnalazioni non bloccanti). Aree diverse non si influenzano. */
@@ -301,7 +284,7 @@ function validateSmartRule(date,userId){
   if(!u)return {ok:false,message:"Utente non trovato."};
   var limit=smartWeeklyLimit(u);
   var already=weekDates(date).filter(function(d){return d!==date&&eventFor(d,userId)==="smart";});
-  if(already.length>=limit)return {ok:false,message:fullName(u)+" ha già raggiunto il limite di "+limit+" giorn"+(limit===1?"o":"i")+" di smart working questa settimana. Il limite è modificabile solo dal Super Admin."};
+  if(already.length>=limit)return {ok:false,message:plainName(u)+" ha già raggiunto il limite di "+limit+" giorn"+(limit===1?"o":"i")+" di smart working questa settimana. Il limite è modificabile solo dal Super Admin."};
   return {ok:true};
 }
 function countSmartArea(date,areaId){
@@ -335,11 +318,15 @@ function planPeriods(){
   var yEstate=(m>=10)?y+1:y;
   // Natale: se siamo dopo dicembre (gennaio), mostra natale dell'anno in corso
   var yNatale=(m<=1)?y-1:y;
-  // Pasqua: se siamo dopo aprile, mostra pasqua dell'anno prossimo
-  var yPasqua=(m>=5)?y+1:y;
+  // Pasqua: i mesi toccati dalle due settimane attorno a Pasqua (nel 2027: marzo e aprile)
+  function pasqua(anno){
+    var e=easterSunday(anno),da=new Date(e),a=new Date(e);da.setDate(da.getDate()-7);a.setDate(a.getDate()+7);
+    return {mesi:Array.from(new Set([isoLocal(da).slice(0,7),isoLocal(a).slice(0,7)])),fine:isoLocal(a)};
+  }
+  var pq=pasqua(y); if(today>pq.fine) pq=pasqua(y+1);
   return {
     estate:[yEstate+"-06",yEstate+"-07",yEstate+"-08",yEstate+"-09"],
     natale:[yNatale+"-12",(yNatale+1)+"-01"],
-    pasqua:[yPasqua+"-04"]
+    pasqua:pq.mesi
   };
 }
