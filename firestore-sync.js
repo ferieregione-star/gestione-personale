@@ -1,4 +1,4 @@
-/* Gestione Personale v219 - Firestore sicuro e sincronizzazione puntuale */
+/* Gestione Personale v220 - Firestore sicuro e sincronizzazione puntuale */
 let cloudDb=null,cloudReady=false,cloudEnabled=false,privateListenersAttached=false,accessProfile=null,profileMissing=false,publicListenersFailed=false;
 let unsubscribers=[];
 const loadedEventMonths=new Set(),readyEventMonths=new Set(),pastYears={};

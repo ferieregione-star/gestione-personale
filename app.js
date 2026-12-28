@@ -1,5 +1,5 @@
 /* =========================================================
-   Gestione Personale v219 - interfaccia
+   Gestione Personale v220 - interfaccia
    ========================================================= */
 
 let calendarView = "settore";      // settore | personale
@@ -253,11 +253,12 @@ function authPage(inner){
 }
 function field(id,label,type,extra){ return '<div class="field"><label for="'+id+'">'+label+'</label><input id="'+id+'" type="'+(type||"text")+'" '+(extra||"")+'></div>'; }
 async function login(){
+  if(!firebaseAuth) return toast("Connessione in corso, riprova tra un attimo.",true);
   var email=el("lEmail").value.trim().toLowerCase(), pw=el("lPw").value;
   try{ if(firebaseAuth.currentUser)await firebaseAuth.signOut(); await firebaseAuth.signInWithEmailAndPassword(email,pw); if(el("lErr"))el("lErr").textContent="Accesso in corso…"; }
   catch(e){ if(el("lErr"))el("lErr").textContent=authErrorMessage(e); }
 }
-async function logout(){ currentUser=null;adminUser=null; clearLocalCache(); await firebaseAuth.signOut(); window.location.reload(); }
+async function logout(){ currentUser=null;adminUser=null; clearLocalCache(); markSignedIn(false); await firebaseAuth.signOut(); window.location.reload(); }
 
 function renderLogin(msg){
   if(page==="register"||page==="forgot")page=null;
@@ -1049,8 +1050,26 @@ const INPUTS = {
   from:function(n){sheet.from=n.value;if(+n.value.slice(0,4)===thisYear()+1)loadEventsForReportYear(n.value.slice(0,4));el("pTo").min=n.value;if(n.value&&!sheet.to){sheet.to=n.value;el("pTo").value=n.value;}el("pSum").textContent=planSummary();},
   to:function(n){sheet.to=n.value;el("pSum").textContent=planSummary();}
 };
-document.addEventListener("click",function(e){ var b=e.target.closest&&e.target.closest("[data-a]"); if(b&&!b.disabled&&ACTIONS[b.dataset.a]){ hideToast(); ACTIONS[b.dataset.a](b.dataset.x,b.dataset.y,b); } });
-document.addEventListener("change",function(e){ var f=e.target.dataset&&CHANGES[e.target.dataset.c]; if(f)f(e.target); });
+const LOOK_ACTIONS=["nav","sector","area","me","month","today","day","window","insert","remove","closeSheet","code","plan","planDay","planFocus","planFrom","period","print","confirmNo"], LOOK_CHANGES=["filter","who"];
+document.addEventListener("click",function(e){
+  var b=e.target.closest&&e.target.closest("[data-a]"); if(!b||b.disabled||!ACTIONS[b.dataset.a]) return;
+  hideToast();
+  var a=b.dataset.a, x=b.dataset.x, y=b.dataset.y;
+  if(!firebaseAuth&&["login","sendRegister","sendForgot"].indexOf(a)>=0) return toast("Connessione in corso, riprova tra un attimo.",true);
+  if(!warmScope||LOOK_ACTIONS.indexOf(a)>=0) return ACTIONS[a](x,y,b);
+  toast("Mi collego, un attimo…");
+  if(onReady) return;
+  var was=sheet;
+  onReady=function(){
+    var n=[...document.querySelectorAll('[data-a="'+a+'"]')].find(function(k){return k.dataset.x===x&&k.dataset.y===y&&!k.disabled;});
+    if(n&&sheet===was){ hideToast(); ACTIONS[a](x,y,n); } else toast("Pronto, ora puoi continuare");
+  };
+});
+document.addEventListener("change",function(e){
+  var n=e.target, f=n.dataset&&CHANGES[n.dataset.c]; if(!f) return;
+  if(warmScope&&LOOK_CHANGES.indexOf(n.dataset.c)<0){ n.value=""; toast("Mi collego, un attimo… poi riprova"); return; }
+  f(n);
+});
 document.addEventListener("input",function(e){ var f=e.target.dataset&&INPUTS[e.target.dataset.i]; if(f)f(e.target); });
 document.addEventListener("keydown",function(e){
   if(e.key==="Escape"){ if(confirmDone)closeConfirm(false); else if(sheet)closeSheet(); }
@@ -1075,7 +1094,28 @@ function render(){
   ({calendar:renderCalendar,plan:renderPlan,reports:renderReports,profile:renderProfile,people:renderPeople,causali:renderCausali,sectors:renderSectors,log:renderLog}[page]||renderCalendar)();
 }
 
+/* ---- Avvio veloce ----
+   Chi è già entrato su questo telefono vede subito la copia locale; intanto Firebase
+   controlla l'accesso e aggiorna i dati. Finché non ha risposto non si salva nulla. */
+function warmStart(){
+  var u=db.owner&&db.users.find(function(x){return x.id===db.owner&&x.approved===true;});
+  if(!u) return false;
+  warmScope=scopeKey(u); currentUser=u; selectInitialContext(u); page="calendar";
+  document.documentElement.classList.add("syncing");
+  try{ render(); return true; }
+  catch(e){ console.error(e); warmScope=null; currentUser=null; document.documentElement.classList.remove("syncing"); return false; }
+}
+function renderSplash(){
+  document.body.className="boot"; regions.top=null;
+  app.innerHTML='<div class="splash" role="status"><img src="./icons/icon-192.png" alt="" width="84" height="84"><b>Gestione Personale</b><small>Apro i tuoi dati…</small></div>';
+}
+function startFirebase(){
+  try{ initFirebaseSync(); initFirebaseAuth(); }
+  catch(e){
+    console.error(e);
+    if(warmScope) toast("Connessione assente. Vedi gli ultimi dati salvati sul telefono.",true);
+    else renderLogin("Connessione assente. Controlla la rete e riapri l’app.");
+  }
+}
 loadLocalCache();
-initFirebaseSync();
-initFirebaseAuth();
-renderLogin();
+if(!warmStart()){ if(wasSignedIn())renderSplash(); else renderLogin(); }

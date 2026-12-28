@@ -1,7 +1,7 @@
-const CACHE = "gestione-personale-v219";
+const VERSION = "220";
+const CACHE = "gestione-personale-v" + VERSION;
 
 const SHELL = [
-  "./",
   "./index.html",
   "./styles.css",
   "./core.js",
@@ -20,13 +20,25 @@ self.addEventListener("message", event => {
   if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
 });
 
-self.addEventListener("install", event => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then(cache => cache.addAll(SHELL.map(url => new Request(url, {cache: "reload"}))))
-      .then(() => self.skipWaiting())
-  );
-});
+/* I file si scaricano una volta per versione e poi si aprono dal telefono.
+   Se il server ne manda ancora uno vecchio, l'installazione si ferma e si riprova dopo. */
+async function install() {
+  const files = await Promise.all(SHELL.map(async url => {
+    const response = await fetch(url + "?v=" + VERSION, { cache: "reload" });
+    if (!response.ok) throw new Error("File non disponibile: " + url);
+    return [url, response];
+  }));
+  const text = name => files.find(f => f[0] === name)[1].clone().text();
+  if (!(await text("./index.html")).includes("app.js?v=" + VERSION) ||
+      !(await text("./core.js")).includes('VERSION = "v' + VERSION + '"')) {
+    throw new Error("Versione non ancora completa sul server");
+  }
+  const cache = await caches.open(CACHE);
+  await Promise.all(files.map(f => cache.put(f[0], f[1])));
+  await self.skipWaiting();
+}
+
+self.addEventListener("install", event => event.waitUntil(install()));
 
 self.addEventListener("activate", event => {
   event.waitUntil(
@@ -45,50 +57,31 @@ self.addEventListener("activate", event => {
 self.addEventListener("fetch", event => {
   if (event.request.method !== "GET") return;
 
-  const requestUrl = new URL(event.request.url);
+  const url = new URL(event.request.url);
 
-  /*
-   * Non intercettare Firebase, Firestore o altre risorse esterne.
-   * La sincronizzazione deve essere gestita direttamente da Firebase.
-   */
-  if (requestUrl.origin !== self.location.origin) return;
+  // Firebase, Firestore e altre risorse esterne: non si toccano.
+  if (url.origin !== self.location.origin) return;
 
-  // Richieste di navigazione: rete, con index.html come riserva offline.
+  const base = new URL("./", self.location.href).pathname;
+
+  // Apertura dell'app: subito dal telefono. La versione nuova la cerca la pagina, in sottofondo.
   if (event.request.mode === "navigate") {
+    if (url.pathname !== base && url.pathname !== base + "index.html") return;
     event.respondWith(
-      fetch(event.request, { cache: "no-store" })
-        .then(response => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE)
-              .then(cache => cache.put("./index.html", copy))
-              .catch(() => {});
-          }
-
-          return response;
-        })
-        .catch(() => caches.match("./index.html"))
+      caches.open(CACHE)
+        .then(cache => cache.match("./index.html"))
+        .then(hit => hit || fetch(event.request))
     );
-
     return;
   }
 
-  // File statici dell'app: prima la rete, poi la cache.
+  // Un file chiesto per un'altra versione si prende sempre dalla rete.
+  const v = url.searchParams.get("v");
+  if (url.pathname === base + "sw.js" || (v && v !== VERSION)) return;
+
   event.respondWith(
-    fetch(event.request, { cache: "no-store" })
-      .then(response => {
-        if (response.ok && response.type === "basic") {
-          const copy = response.clone();
-
-          caches.open(CACHE)
-            .then(cache => cache.put(event.request, copy))
-            .catch(() => {});
-        }
-
-        return response;
-      })
-      .catch(() =>
-        caches.match(event.request, { ignoreSearch: true })
-      )
+    caches.open(CACHE)
+      .then(cache => cache.match(event.request, { ignoreSearch: true }))
+      .then(hit => hit || fetch(event.request))
   );
 });

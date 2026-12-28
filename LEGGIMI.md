@@ -1,21 +1,18 @@
-# Gestione Personale v219: aggiornamento dalla v218
+# Gestione Personale v220: aggiornamento dalla v219
 
-Cambia una cosa sola: le ferie passano da sole all'anno nuovo e ognuno può correggere i propri giorni di partenza. La grafica resta quella attuale. Gli indici di Firebase non cambiano.
+L'app si apre subito: chi è già entrato su quel telefono non vede più la pagina di accesso. Regole e indici di Firebase non cambiano.
 
-## 1. Copia di sicurezza
-1. GitHub: nel menu dei rami (dove c'è scritto "main") scrivi `backup-v218`, premi "Create branch backup-v218", poi torna su "main".
-2. App, da Super Admin: Storico, "Scarica backup JSON".
+## Pubblicazione
+1. GitHub: crea il ramo `backup-v219` da "main".
+2. Sul ramo "main": "Add file", "Upload files", trascina tutto il **contenuto** della cartella `Gestione_Personale_v220`, "Commit changes".
+3. In Profilo, in fondo: "Versione 220". La prima apertura serve ad aggiornare, da quella dopo è veloce.
 
-## 2. Firebase: regole (prima dei file)
-Firestore Database, Rules: cancella il testo, incolla tutto `firestore.rules`, premi "Publish". Queste regole vanno bene anche per la v218, quindi nel frattempo l'app continua a funzionare. Se compare un errore, fermati e segnalalo.
-
-## 3. GitHub: file
-1. Estrai lo ZIP e apri la cartella `Gestione_Personale_v219`.
-2. Sul ramo "main": "Add file", "Upload files", trascina tutto il **contenuto** della cartella, "Commit changes".
-
-## 4. Controlla
-1. Profilo, in fondo: "Versione 219". Se no, aspetta qualche minuto, chiudi e riapri. Ai colleghi si aggiorna da sola.
-2. Con un dipendente: Riepilogo, "Correggi i giorni di partenza", Salva.
+## Come funziona l'avvio
+- Si vede subito la copia dei dati salvata sul telefono; una linea rosa in alto indica che si sta aggiornando.
+- Finché Firebase non conferma l'accesso si può guardare; un salvataggio aspetta la conferma e poi parte.
+- Accesso scaduto, utenza sospesa o permessi cambiati: la copia viene cancellata e si riparte dal login.
+- Con "Esci" la copia sul telefono viene cancellata.
+- I file dell'app si scaricano una volta per versione. Le versioni nuove arrivano da sole.
 
 ## Come funziona il passaggio d'anno
 - Ogni 1° gennaio: C01 = 28, F14 = 4, C02 = ferie rimaste dell'anno prima (C01 non usate più eventuali C02 non ancora usate).
@@ -26,8 +23,8 @@ Firestore Database, Rules: cancella il testo, incolla tutto `firestore.rules`, p
 - Ognuno cambia solo i propri giorni, solo per l'anno in corso. Il Super Admin può cambiare quelli di tutti dalla scheda in Dipendenti.
 - I saldi già presenti in archivio sono considerati la partenza del 2026.
 
-## Tornare alla v218
-GitHub: ricarica nel ramo "main" i file del ramo `backup-v218`. Le regole possono restare. La v218 però non conosce il passaggio d'anno.
+## Tornare alla v219
+GitHub: ricarica nel ramo "main" i file del ramo `backup-v219`.
 
 ## Dati e permessi
 - La configurazione Firebase in `index.html` è quella di prima.

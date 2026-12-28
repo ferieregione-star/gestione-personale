@@ -1,9 +1,17 @@
 
-/* Gestione Personale v219 - Firebase Authentication + OneSignal */
+/* Gestione Personale v220 - Firebase Authentication + OneSignal */
 
 let firebaseAuth = null;
 let authReady = false;
 let registrationInProgress = false;
+/* Avvio dalla copia locale: contiene i permessi con cui è stata mostrata, null quando l'accesso è confermato. */
+let warmScope = null;
+let onReady = null;
+
+function wasSignedIn() { try { return localStorage.getItem("gp_signed_in") === "1"; } catch (e) { return false; } }
+function markSignedIn(on) { try { if (on) localStorage.setItem("gp_signed_in", "1"); else localStorage.removeItem("gp_signed_in"); } catch (e) {} }
+/* La copia mostrata non vale più: si cancella e si riparte. */
+function dropWarmCopy() { clearLocalCache(); window.location.reload(); }
 
 function initFirebaseAuth() {
   if (!window.firebase || !window.GESTIONE_FIREBASE_CONFIG) {
@@ -22,6 +30,10 @@ function initFirebaseAuth() {
 
     // Utente disconnesso: scollega anche OneSignal.
     if (!authUser) {
+      markSignedIn(false);
+      // Accesso scaduto o tolto: via la copia locale, si torna al login.
+      if (warmScope) { dropWarmCopy(); return; }
+
       if (window.gpPushLogout) {
         window.gpPushLogout().catch(function (error) {
           console.warn("Disconnessione OneSignal:", error);
@@ -47,6 +59,7 @@ function initFirebaseAuth() {
     }
 
     if (registrationInProgress) return;
+    if (warmScope && authUser.uid !== db.owner) { dropWarmCopy(); return; }
 
     attachPrivateListeners();
 
@@ -58,8 +71,16 @@ function initFirebaseAuth() {
       return u.id === authUser.uid;
     });
 
+    // Profilo tolto, sospeso o con permessi diversi da quelli della copia mostrata.
+    if (warmScope && (!profile || !profile.approved || scopeKey(profile) !== warmScope)) {
+      if (!profile || !profile.approved) markSignedIn(false);
+      dropWarmCopy();
+      return;
+    }
+
     // Profilo inesistente.
     if (!profile) {
+      markSignedIn(false);
       if (window.gpPushLogout) {
         await window.gpPushLogout().catch(function (error) {
           console.warn("Disconnessione OneSignal:", error);
@@ -77,6 +98,7 @@ function initFirebaseAuth() {
 
     // Profilo non approvato: non collegare OneSignal.
     if (!profile.approved) {
+      markSignedIn(false);
       if (window.gpPushLogout) {
         await window.gpPushLogout().catch(function (error) {
           console.warn("Disconnessione OneSignal:", error);
@@ -94,12 +116,26 @@ function initFirebaseAuth() {
 
     // Accesso autorizzato.
     currentUser = profile;
+    markSignedIn(true);
 
     // Associa OneSignal all'ID Firebase dell'utente.
     if (window.gpPushLogin) {
       window.gpPushLogin(authUser.uid).catch(function (error) {
         console.warn("Collegamento OneSignal:", error);
       });
+    }
+
+    // L'app è già a schermo: si resta dove la persona è arrivata e si caricano i dati nuovi.
+    if (warmScope) {
+      warmScope = null;
+      document.documentElement.classList.remove("syncing");
+      if (page === "plan") loadEventsForPlanPeriod();
+      if (page === "reports" || (sheet && sheet.type === "plan")) loadEventsForReportYear();
+      if (isUserEditingForm()) afterRemoteChange(); else render();
+      var next = onReady;
+      onReady = null;
+      if (next) next();
+      return;
     }
 
     if (profile.role === "admin") {
