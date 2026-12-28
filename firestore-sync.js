@@ -1,7 +1,21 @@
-/* Gestione Personale v218 - Firestore sicuro e sincronizzazione puntuale */
+/* Gestione Personale v219 - Firestore sicuro e sincronizzazione puntuale */
 let cloudDb=null,cloudReady=false,cloudEnabled=false,privateListenersAttached=false,accessProfile=null,profileMissing=false,publicListenersFailed=false;
 let unsubscribers=[];
-const loadedEventMonths=new Set();
+const loadedEventMonths=new Set(),readyEventMonths=new Set(),pastYears={};
+/* Anno già chiuso: basta una lettura, si tengono solo i giorni usati per persona e causale. */
+function loadPastYear(y){
+  if(pastYears[y]==="ok")return true;
+  if(pastYears[y]||!cloudEnabled||!accessProfile||accessProfile.approved!==true)return false;
+  pastYears[y]="wait";
+  unsubscribers.push(scoped(cloudDb.collection("events")).where("date",">=",y+"-01-01").where("date","<",(y+1)+"-01-01").onSnapshot(function(s){
+    if(s.metadata&&s.metadata.fromCache)return;
+    var use={};
+    s.forEach(function(d){var e=d.data(),t=normalizeEventCode(e.type);if(!t||t==="present"||isBlockedDay(e.date))return;var u=use[e.userId]||(use[e.userId]={});u[t]=(u[t]||0)+1;});
+    if(!db.pastUse)db.pastUse={};
+    db.pastUse[y]=use;pastYears[y]="ok";afterRemoteChange();
+  },function(e){setTimeout(function(){delete pastYears[y];},15000);handleSnapError("events:"+y)(e);}));
+  return false;
+}
 
 function initFirebaseSync(){try{if(!window.firebase||!window.GESTIONE_FIREBASE_CONFIG)return;if(!firebase.apps.length)firebase.initializeApp(window.GESTIONE_FIREBASE_CONFIG);cloudDb=firebase.firestore();cloudEnabled=true;attachPublicListeners();}catch(e){console.error("Firebase init error",e);}}
 function docsOf(s){var a=[];s.forEach(function(d){a.push(Object.assign({},d.data(),{id:d.id}));});return a;}
@@ -76,7 +90,7 @@ function loadEventsForMonth(m){
     s.forEach(function(d){var e=d.data();if(!db.events[e.date])db.events[e.date]={};db.events[e.date][e.userId]=normalizeEventCode(e.type);
       if(!db.eventMeta[e.date])db.eventMeta[e.date]={};
       db.eventMeta[e.date][e.userId]={createdAt:e.createdAt||null,updatedAt:e.updatedAt||null,legacy:!e.createdAt};
-    });afterRemoteChange();},function(e){loadedEventMonths.delete(m);handleSnapError("events:"+m)(e);}));
+    });if(!(s.metadata&&s.metadata.fromCache))readyEventMonths.add(m);afterRemoteChange();},function(e){loadedEventMonths.delete(m);handleSnapError("events:"+m)(e);}));
 }
 function isUserEditingForm(){var e=document.activeElement,t=e&&(e.tagName||"").toUpperCase();return !!e&&(t==="INPUT"||t==="TEXTAREA"||t==="SELECT"||e.isContentEditable);}
 var afterRemoteChangeTimer=null;

@@ -1,4 +1,4 @@
-/* Gestione Personale v218 */
+/* Gestione Personale v219 */
 @font-face{font-family:"Bricolage Grotesque";src:url(fonts/bricolage.woff2) format("woff2");font-weight:200 800;font-display:swap}
 @font-face{font-family:"Hanken Grotesk";src:url(fonts/hanken.woff2) format("woff2");font-weight:100 900;font-display:swap}
 @font-face{font-family:"Sofia Sans Extra Condensed";src:url(fonts/sofia-xcond.woff2) format("woff2");font-weight:1 1000;font-display:swap}
@@ -557,3 +557,15 @@ dt{color:var(--soft)}dd{margin:0;font-weight:600;overflow-wrap:anywhere}
 
 .auth .stage{width:100%}
 @media (min-width:900px){.auth-scene .scene{background:var(--ink)}.auth-scene .scene-in{width:100%;align-self:center}}
+
+/* Giorni di partenza */
+.bal{margin:14px 0 0;font-size:15px;line-height:1.4;max-width:640px}
+.balmiss{border:1.5px solid var(--mag);border-radius:12px;padding:12px 14px}
+.balbtn{margin:14px 0 18px}
+.balf label{display:flex;align-items:center;gap:8px}
+.balh{font-size:14px;color:var(--soft);margin:4px 0 8px}.balh b{display:block;color:var(--ink);font-size:16px}
+.next{border:1.5px solid var(--line);border-radius:14px;padding:14px 16px;margin:0 0 22px;max-width:640px}
+.next>div{display:flex;flex-wrap:wrap;gap:8px 22px;margin:10px 0 8px}
+.next span{display:inline-flex;align-items:center;gap:8px}
+.next span b{font:800 24px/1 var(--head)}
+.next small{color:var(--soft);font-size:14px}

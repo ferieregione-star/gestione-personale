@@ -1,5 +1,5 @@
 
-/* Gestione Personale v218 - Firebase Authentication + OneSignal */
+/* Gestione Personale v219 - Firebase Authentication + OneSignal */
 
 let firebaseAuth = null;
 let authReady = false;
@@ -36,7 +36,7 @@ function initFirebaseAuth() {
       profileMissing = false;
       unsubscribers.forEach(function (stop) { stop(); });
       unsubscribers = [];
-      loadedEventMonths.clear();
+      loadedEventMonths.clear();readyEventMonths.clear();Object.keys(pastYears).forEach(function(y){delete pastYears[y];});
 
       // Il modulo già aperto non si ridisegna: si perderebbero testo e messaggi.
       if (page !== "register" && page !== "forgot" && !document.getElementById("lEmail")) {

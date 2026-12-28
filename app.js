@@ -1,5 +1,5 @@
 /* =========================================================
-   Gestione Personale v218 - interfaccia
+   Gestione Personale v219 - interfaccia
    ========================================================= */
 
 let calendarView = "settore";      // settore | personale
@@ -330,7 +330,8 @@ function nav(id){
   render(); window.scrollTo(0,0);
 }
 function loadEventsForPlanPeriod(){ (planPeriods()[selectedPlanPeriod]||[]).forEach(loadEventsForMonth); }
-function loadEventsForReportYear(){ var y=todayStr().slice(0,4); for(var m=1;m<=12;m++)loadEventsForMonth(y+"-"+String(m).padStart(2,"0")); }
+function yearLoaded(y){ for(var m=1;m<=12;m++)if(!readyEventMonths.has(y+"-"+String(m).padStart(2,"0")))return false; return true; }
+function loadEventsForReportYear(y){ y=y||todayStr().slice(0,4); for(var m=1;m<=12;m++)loadEventsForMonth(y+"-"+String(m).padStart(2,"0")); }
 function startImpersonation(userId){
   var u=db.users.find(function(x){return x.id===userId;}); if(!u||u.role==="admin")return;
   if(!adminUser)adminUser=currentUser;
@@ -513,7 +514,7 @@ function sheetFrame(title,sub,body,foot){
 let sheetWas=null;
 function renderSheet(){
   var html="", s=sheet;
-  if(s){ try{ html=({day:sheetDay,insert:sheetInsert,exsw:sheetExSw,plan:sheetPlan,planDay:sheetPlanDay,user:sheetUser})[s.type](); }catch(e){ console.error(e); sheet=null; } }
+  if(s){ try{ html=({day:sheetDay,insert:sheetInsert,exsw:sheetExSw,plan:sheetPlan,planDay:sheetPlanDay,user:sheetUser,balance:sheetBalance})[s.type](); }catch(e){ console.error(e); sheet=null; } }
   var old=document.querySelector("#sheet .dbody"), top=old?old.scrollTop:0, fresh=sheetWas!==(s&&s.type);
   if(setRegion("sheet",html)){
     var body=document.querySelector("#sheet .dbody"); if(body&&!fresh)body.scrollTop=top;
@@ -669,12 +670,13 @@ function sheetPlanDay(){
     '<div class="group"><h3>In ferie <b>'+away.length+'</b></h3>'+(away.map(function(u){return '<div class="row"><span>'+fullName(u)+'</span>'+chip(eventFor(sheet.date,u.id))+'</div>';}).join("")||'<p class="none">Nessuno</p>')+'</div>'+
     '<div class="group"><h3>Non in ferie <b>'+rest.length+'</b></h3><p class="names">'+(rest.map(fullName).join(", ")||"Nessuno")+'</p></div>',editableUsers().length?'<button class="btn main wide"'+act("planFrom")+'>Inserisci ferie da questo giorno</button>':"");
 }
-function openPlan(){ var p=editableUsers(); sheet={type:"plan",userId:currentUser.role==="employee"?currentUser.id:(p.length===1?p[0].id:""),from:"",to:"",code:"c01",error:""}; render(); }
+function openPlan(){ loadEventsForReportYear(); var p=editableUsers(); sheet={type:"plan",userId:currentUser.role==="employee"?currentUser.id:(p.length===1?p[0].id:""),from:"",to:"",code:"c01",error:""}; render(); }
 function rangeDays(a,b){ var out=[]; if(!a||!b||b<a) return out; var d=new Date(a+"T00:00:00"); while(isoLocal(d)<=b&&out.length<400){ var k=isoLocal(d); if(!isBlockedDay(k))out.push(k); d.setDate(d.getDate()+1);} return out; }
 function planSummary(){
   var s=sheet, u=db.users.find(function(x){return x.id===s.userId;}), n=rangeDays(s.from,s.to).length, t="";
   if(s.from&&s.to) t=s.to<s.from?"La data finale viene prima di quella iniziale.":n?plural(n,"giornata da inserire","giornate da inserire")+", senza weekend e festivi.":"Nel periodo ci sono solo weekend e festivi.";
-  if(u&&isFerieCode(s.code)&&s.from.slice(0,4)===todayStr().slice(0,4)){ var left=userReport(u)[s.code+"R"]; t+=" Residuo "+s.code.toUpperCase()+" prima di questo inserimento: "+left+"."; }
+  var py=+s.from.slice(0,4), ty=thisYear();
+  if(u&&isFerieCode(s.code)&&(py===ty||py===ty+1)&&pastReady(u)&&yearLoaded(ty)&&yearLoaded(py)){ var left=userReport(u,py)[s.code+"R"]; t+=" Residuo "+s.code.toUpperCase()+" "+py+" prima di questo inserimento: "+left+"."; }
   if(!isFerieCode(s.code)) t+=" Questa causale si vede nel Calendario, non nel Piano ferie.";
   return t.trim();
 }
@@ -709,24 +711,85 @@ async function savePlan(){
 /* =========================================================
    RIEPILOGO
    ========================================================= */
-function userReport(u){
-  var r={used:{}}, year=todayStr().slice(0,4)+"-";
+/* Giorni di partenza. In archivio c'è l'ultima partenza scritta a mano, con il suo anno
+   (balYear; se manca è il 2026). Gli anni dopo si ricavano da soli ogni 1° gennaio:
+   C01 = 28, F14 = 4, C02 = ferie rimaste dell'anno prima (C01 e C02 non usate). */
+const BAL_CODES=["c01","c02","f14"], BASE_YEAR=2026, NEW_YEAR={c01:28,f14:4};
+function thisYear(){ return +todayStr().slice(0,4); }
+function balYear(u){ return +u.balYear||BASE_YEAR; }
+function usedInYear(u,y){
+  if(y<thisYear()) return ((db.pastUse||{})[y]||{})[u.id]||{};
+  var n={};
+  Object.keys(db.events).forEach(function(d){ if(d.slice(0,4)!==String(y)||isBlockedDay(d))return; var st=normalizeEventCode(db.events[d][u.id]); if(st&&st!=="present") n[st]=(n[st]||0)+1; });
+  return n;
+}
+function yearStart(u,year){
+  var s={}, y=balYear(u);
+  BAL_CODES.forEach(function(k){ s[k]=+u[k]||0; });
+  for(;y<year;y++){
+    var n=usedInYear(u,y), a=Math.max(0,s.c01-(n.c01||0)), b=Math.max(0,s.c02-(n.c02||0));
+    s={c01:NEW_YEAR.c01,c02:a+b,f14:NEW_YEAR.f14,auto:true,left01:a,left02:b};
+  }
+  return s;
+}
+/* Vero quando gli anni passati che servono al conto sono arrivati dal server. */
+function pastReady(u){ var ok=true; for(var y=balYear(u);y<thisYear();y++)if(!loadPastYear(y))ok=false; return ok; }
+function userReport(u,y){
+  y=y||thisYear();
+  var r={used:{}}, year=y+"-", start=yearStart(u,y);
   Object.keys(db.events).forEach(function(d){ if(d.indexOf(year)!==0||isBlockedDay(d))return; var st=normalizeEventCode(db.events[d][u.id]); if(st&&st!=="present") r.used[st]=(r.used[st]||0)+1; });
-  ["c01","c02","f14"].forEach(function(k){ r[k]=r.used[k]||0; r[k+"T"]=+u[k]||0; r[k+"R"]=r[k+"T"]-r[k]; });
+  ["c01","c02","f14"].forEach(function(k){ r[k]=r.used[k]||0; r[k+"T"]=start[k]; r[k+"R"]=r[k+"T"]-r[k]; });
+  r.start=start;
   return r;
 }
 /* Causali contate a giorni usati; quelle eliminate compaiono solo se hanno storico. */
 function usedCodes(reports){ return Object.keys(STATUS).filter(function(k){return ["present","c01","c02","f14"].indexOf(k)<0&&(STATUS[k].active!==false||reports.some(function(r){return r.used[k];}));}); }
+function balText(s){ return "C01 "+s.c01+", C02 "+s.c02+", F14 "+s.f14; }
+function balNote(u,r){
+  var y=thisYear(), s=r.start, h="";
+  if(!s.auto&&!s.c01&&!s.c02&&!s.f14) h+='<p class="bal balmiss"><b>Mancano i tuoi giorni di partenza del '+y+'.</b> Inseriscili, così il conto è giusto anche a gennaio.</p>';
+  if(s.auto&&pastReady(u)) h+='<p class="bal">Le ferie '+(y-1)+' non usate sono passate da sole in C02: <b>'+plural(s.c02,"giorno","giorni")+'</b>'+(s.left02?" ("+s.left01+" dell’anno scorso e "+s.left02+" già precedenti)":"")+'. Se non torna, correggilo.</p>';
+  h+='<button class="btn line balbtn"'+act("balance")+(pastReady(u)?"":" disabled")+'>Correggi i giorni di partenza</button>';
+  if(todayStr().slice(5,7)==="12"){ var n=yearStart(u,y+1); h+='<div class="next"><b>Dal 1° gennaio '+(y+1)+'</b><div>'+BAL_CODES.map(function(k){return '<span>'+chip(k)+'<b>'+n[k]+'</b></span>';}).join("")+'</div><small>Le ferie che non usi entro dicembre passano da sole in C02.</small></div>'; }
+  return h;
+}
+function openBalance(){ if(!pastReady(currentUser))return; sheet={type:"balance",error:""}; render(); }
+function sheetBalance(){
+  var y=thisYear(), s=yearStart(currentUser,y);
+  return sheetFrame("Giorni di partenza "+y,"Quanti ne avevi il 1° gennaio, senza togliere quelli già usati",
+    '<div class="balf">'+BAL_CODES.map(function(k){return '<div class="field"><label for="b_'+k+'">'+chip(k)+' '+htmlEscape(STATUS[k].desc)+'</label><input id="b_'+k+'" type="number" inputmode="numeric" min="0" max="366" step="1" value="'+s[k]+'"></div>';}).join("")+'</div>'+
+    (sheet.error?'<p class="err" role="alert">'+htmlEscape(sheet.error)+'</p>':""),'<button class="btn main wide"'+act("saveBalance")+(busy?" disabled":"")+'>'+(busy?"Salvataggio…":"Salva")+'</button>');
+}
+function readBalance(prefix){
+  var v={},ok=true;
+  BAL_CODES.forEach(function(k){ var t=el(prefix+k).value.trim(); if(!/^\d{1,3}$/.test(t)||+t>366)ok=false; v[k]=+t; });
+  return ok?v:null;
+}
+async function saveBalance(){
+  if(busy) return;
+  var u=currentUser, y=thisYear(), old=yearStart(u,y), v=readBalance("b_");
+  if(!v) return toast("Scrivi numeri interi, da 0 a 366.",true);
+  if(BAL_CODES.every(function(k){return v[k]===old[k];})&&(old.auto||v.c01||v.c02||v.f14)){ closeSheet(); return toast("Nessuna modifica"); }
+  v.balYear=y; busy=true;
+  document.querySelector('[data-a="saveBalance"]').disabled=true;
+  try{
+    await cloudDb.collection("users").doc(u.id).update(v);
+    Object.assign(u,v); var x=db.users.find(function(p){return p.id===u.id;}); if(x)Object.assign(x,v);
+    addAudit("Giorni di partenza "+y+" di "+plainName(u)+": da "+balText(old)+" a "+balText(v));
+    busy=false; document.activeElement.blur(); closeSheet(); toast("Giorni di partenza salvati");
+  }catch(e){ console.error(e); busy=false; var b=document.querySelector('[data-a="saveBalance"]'); if(b)b.disabled=false; toast(errorText(e),true); }
+}
 function renderReports(){
   var year=todayStr().slice(0,4);
   if(currentUser.role==="employee"){
-    var r=userReport(currentUser);
-    layout(pageHead("Riepilogo "+year)+'<h2 class="sec">Giorni residui</h2><div class="left3">'+["c01","c02","f14"].map(function(k){var s=STATUS[k];return '<div style="--c:'+s.color+'"><b>'+r[k+"R"]+'</b>'+chip(k)+'<span>'+htmlEscape(s.desc)+'</span><small>'+r[k]+' usati su '+r[k+"T"]+'</small></div>';}).join("")+'</div>'+
+    var r=userReport(currentUser), wait=!pastReady(currentUser);
+    if(wait&&navigator.onLine)r.c02R="…";
+    layout(pageHead("Riepilogo "+year)+'<h2 class="sec">Giorni residui</h2><div class="left3">'+["c01","c02","f14"].map(function(k){var s=STATUS[k];return '<div style="--c:'+s.color+'"><b>'+r[k+"R"]+'</b>'+chip(k)+'<span>'+htmlEscape(s.desc)+'</span><small>'+r[k]+' usati su '+r[k+"T"]+'</small></div>';}).join("")+'</div>'+balNote(currentUser,r)+
       '<h2 class="sec">Giorni usati</h2><div class="used">'+usedCodes([r]).map(function(k){return '<div class="row">'+chip(k)+'<span>'+htmlEscape(STATUS[k].desc)+'</span><b>'+(r.used[k]||0)+'</b></div>';}).join("")+'</div>');
     return;
   }
-  var filters=filtersHtml(false), people=visibleUsers().slice().sort(sortByName), reps=people.map(userReport), codes=usedCodes(reps);
-  layout(pageHead("Riepilogo "+year).replace("</h1>","</h1>"+filters)+(people.length?'<div class="scroll"><table class="rep"><thead><tr><th rowspan="2" class="corner">Persona</th><th colspan="3">Giorni residui</th><th colspan="'+codes.length+'" class="mon">Giorni usati</th></tr><tr>'+
+  var filters=filtersHtml(false), people=visibleUsers().slice().sort(sortByName), reps=people.map(function(u){var x=userReport(u);if(!pastReady(u)&&navigator.onLine)x.c02R="…";return x;}), codes=usedCodes(reps);
+  layout(pageHead("Riepilogo "+year).replace("</h1>","</h1>"+filters)+(currentUser.role==="sector_manager"?'<button class="btn line balbtn no-print"'+act("balance")+(pastReady(currentUser)?"":" disabled")+'>Correggi i miei giorni di partenza</button>':"")+(people.length?'<div class="scroll"><table class="rep"><thead><tr><th rowspan="2" class="corner">Persona</th><th colspan="3">Giorni residui</th><th colspan="'+codes.length+'" class="mon">Giorni usati</th></tr><tr>'+
     ["c01","c02","f14"].concat(codes).map(function(k,i){return '<th scope="col"'+(i===3?' class="mon"':"")+' title="'+htmlEscape(STATUS[k].desc)+'">'+chip(k)+'</th>';}).join("")+'</tr></thead><tbody>'+
     people.map(function(u,i){var r=reps[i];return '<tr><th scope="row">'+fullName(u)+'<small>'+personSectorAreaLabel(u)+'</small></th>'+["c01","c02","f14"].map(function(k){return '<td class="res'+(r[k+"R"]<0?" neg":"")+'"><b>'+r[k+"R"]+'</b><small>su '+r[k+"T"]+'</small></td>';}).join("")+codes.map(function(k,j){var n=r.used[k]||0;return '<td class="'+(j===0?"mon":"")+(n?"":" zero")+'">'+n+'</td>';}).join("")+'</tr>';}).join("")+'</tbody></table></div>':'<p class="empty">Nessuna persona in questo settore.</p>')+legendHtml());
 }
@@ -784,7 +847,8 @@ function detailPerms(role,u){
 }
 function detailWork(role,u){
   if(role==="viewer") return "";
-  return '<div class="three">'+["c01","c02","f14"].map(function(k){return '<div class="field"><label for="d_'+k+'">Saldo '+k.toUpperCase()+'</label><input id="d_'+k+'" type="number" min="0" step="1" value="'+(+u[k]||0)+'"></div>';}).join("")+'</div>'+
+  var y=thisYear(), s=yearStart(u,y), ok=pastReady(u);
+  return '<p class="balh"><b>Giorni di partenza '+y+'</b> Ogni 1° gennaio si aggiornano da soli.</p><div class="three">'+BAL_CODES.map(function(k){return '<div class="field"><label for="d_'+k+'">'+k.toUpperCase()+'</label><input id="d_'+k+'" type="number" min="0" max="366" step="1" data-was="'+s[k]+'" value="'+s[k]+'"'+(ok?"":" disabled")+'></div>';}).join("")+'</div>'+
     '<div class="field"><label for="d_sw">Smart working a settimana</label><select id="d_sw">'+[1,2,3,4,5].map(function(n){return opt(n,plural(n,"giorno","giorni"),smartWeeklyLimit(u)===n);}).join("")+'</select></div>';
 }
 function sheetUser(){
@@ -803,19 +867,19 @@ async function saveUser(id,btn){
   var old=db.users.find(function(x){return x.id===id;}); if(!old||!isAdmin()) return;
   var fail=function(t){el("d_err").textContent=t;el("d_err").scrollIntoView({block:"nearest"});};
   var val=function(cls){return [...document.querySelectorAll(cls+":checked")].map(function(x){return x.value;});};
-  var role=el("d_r").value, sec=el("d_d").value, area=el("d_a").value, u=Object.assign({},old,{name:el("d_n").value.trim(),surname:el("d_s").value.trim(),role:role,sectorId:sec,approved:el("d_st").value==="1"});
+  var role=el("d_r").value, sec=el("d_d").value, area=el("d_a").value, u=Object.assign({},old,{name:el("d_n").value.trim(),surname:el("d_s").value.trim(),role:role,sectorId:sec,approved:el("d_st").value==="1"}), balLog="";
   if(!u.name||!u.surname) return fail("Nome e cognome sono obbligatori.");
   if(role==="viewer"){ u.visibleSectorIds=val(".d_vs"); u.editableAreaIds=[]; u.areaId=""; if(!u.visibleSectorIds.length) return fail("Scegli almeno un settore visibile."); if(u.visibleSectorIds.indexOf(sec)<0)u.sectorId=u.visibleSectorIds[0]; }
   else{
     if(!area) return fail("Scegli l’area. Se il settore non ne ha, creala in Settori e aree.");
     u.areaId=area; u.visibleSectorIds=[sec]; u.editableAreaIds=[];
     if(role==="sector_manager"){ u.editableAreaIds=val(".d_ea"); if(!u.editableAreaIds.length) return fail("Scegli almeno un’area gestita."); if(u.editableAreaIds.indexOf(area)<0) return fail("L’area di appartenenza deve essere tra quelle gestite."); u.visibleSectorIds=Array.from(new Set(u.editableAreaIds.map(function(a){return (db.areas.find(function(x){return x.id===a;})||{}).sectorId;}).filter(Boolean))); }
-    ["c01","c02","f14"].forEach(function(k){if(el("d_"+k))u[k]=Math.max(0,Math.round(+el("d_"+k).value||0));});
+    if(el("d_c01")&&BAL_CODES.some(function(k){return el("d_"+k).value.trim()!==el("d_"+k).dataset.was;})){ var bal=readBalance("d_"); if(!bal) return fail("Giorni di partenza: numeri interi, da 0 a 366."); Object.assign(u,bal,{balYear:thisYear()}); balLog=balText(yearStart(old,thisYear()))+" → "+balText(bal); }
     if(el("d_sw"))u.swDaysPerWeek=Number(el("d_sw").value);
   }
   u.initials=createInitialsForUser(u.name,u.surname); u.label=el('d_lab').value.trim();
   btn.disabled=true;
-  try{ await writeUser(u); Object.assign(old,u); addAudit("Aggiornata scheda di "+plainName(u)); document.activeElement.blur(); sheet=null; render(); toast("Scheda salvata"); }
+  try{ var w=Object.assign({},u); if(!balLog)BAL_CODES.concat("balYear").forEach(function(k){delete w[k];}); await writeUser(w); Object.assign(old,w); addAudit("Aggiornata scheda di "+plainName(u)+(balLog?". Giorni di partenza "+thisYear()+": "+balLog:"")); document.activeElement.blur(); sheet=null; render(); toast("Scheda salvata"); }
   catch(e){ console.error(e); btn.disabled=false; fail(errorText(e)); }
 }
 async function approveRegistration(id){
@@ -958,13 +1022,13 @@ const ACTIONS = {
   month:function(x){changeMonth(+x);}, today:function(){goToday();}, day:openDay, window:function(x){sceneNote=sceneNote===x?null:x;render();},
   insert:openInsert, remove:removeEvent, saveInsert:saveInsert, saveExSw:saveExSw, closeSheet:closeSheet,
   code:function(x){sheet.code=x;sheet.error="";render();},
-  plan:openPlan, savePlan:savePlan, planDay:function(x){sheet={type:"planDay",date:x};render();}, print:function(){window.print();}, period:function(x){planFocus=null;selectedPlanPeriod=x;loadEventsForPlanPeriod();render();},
+  balance:openBalance, saveBalance:saveBalance, plan:openPlan, savePlan:savePlan, planDay:function(x){sheet={type:"planDay",date:x};render();}, print:function(){window.print();}, period:function(x){planFocus=null;selectedPlanPeriod=x;loadEventsForPlanPeriod();render();},
   avPick:function(k,i,b){avDraft.a[k]=+i;b.parentNode.querySelectorAll('button').forEach(function(x){x.className=x===b?'on':'';});avRefresh();},
   avSector:toggleAvatars,
   avToggle:function(){var on=currentUser.avatarOn===true;avStore({avatarOn:!on},on?'Ora compari con gli oggetti':'Avatar attivo: ora scegli l’aspetto');},
   avSave:function(){avStore({avatar:avDraft.a},'Avatar salvato');},
   planFocus:function(x){planFocus=planFocus===x?null:x;render();if(planFocus&&!desk.matches)el("pmonths").scrollIntoView({block:"start"});},
-  planFrom:function(){var d=sheet.date;openPlan();sheet.from=d;sheet.to=d;render();},
+  planFrom:function(){var d=sheet.date;openPlan();sheet.from=d;sheet.to=d;if(+d.slice(0,4)===thisYear()+1)loadEventsForReportYear(d.slice(0,4));render();},
   askPassword:requestPasswordChange, user:openUser, saveUser:function(x,y,b){saveUser(x,b);}, approve:approveRegistration, deleteUser:deleteUser, reset:function(x){decidePassword(x,true);}, reject:function(x){decidePassword(x,false);},
   color:function(x){newColor=x;el("cSw").innerHTML=swatchesHtml();el("cErr").textContent="";}, addCaus:function(x,y,b){addCausale(b);}, causOff:function(x){setCausale(x,false);}, causOn:function(x){setCausale(x,true);},
   toggleArea:toggleArea, addArea:addArea, addSector:function(x,y,b){addSector(b);},
@@ -982,7 +1046,7 @@ const CHANGES = {
 };
 const INPUTS = {
   reason:function(n){sheet.reason=n.value;el("shCount").textContent=n.value.trim().length+" / 1000";},
-  from:function(n){sheet.from=n.value;el("pTo").min=n.value;if(n.value&&!sheet.to){sheet.to=n.value;el("pTo").value=n.value;}el("pSum").textContent=planSummary();},
+  from:function(n){sheet.from=n.value;if(+n.value.slice(0,4)===thisYear()+1)loadEventsForReportYear(n.value.slice(0,4));el("pTo").min=n.value;if(n.value&&!sheet.to){sheet.to=n.value;el("pTo").value=n.value;}el("pSum").textContent=planSummary();},
   to:function(n){sheet.to=n.value;el("pSum").textContent=planSummary();}
 };
 document.addEventListener("click",function(e){ var b=e.target.closest&&e.target.closest("[data-a]"); if(b&&!b.disabled&&ACTIONS[b.dataset.a]){ hideToast(); ACTIONS[b.dataset.a](b.dataset.x,b.dataset.y,b); } });

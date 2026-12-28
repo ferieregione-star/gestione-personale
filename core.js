@@ -1,5 +1,5 @@
 /* =========================================================
-   Gestione Personale v218 - core dati sicuro
+   Gestione Personale v219 - core dati sicuro
    Architettura: Firestore con collezioni separate
      sectors/{id}, areas/{id}, users/{id}, events/{YYYY-MM-DD},
      notifications/{id} (solo admin), requests/{id}, audit/{id}, meta/config
@@ -7,7 +7,7 @@
    Local cache in localStorage per avvio offline/veloce.
    ========================================================= */
 
-const VERSION = "v218";
+const VERSION = "v219";
 const STORE = "gestione_personale_v200";
 const DATA_SCHEMA_VERSION = 200;
 

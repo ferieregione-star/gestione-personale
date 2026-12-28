@@ -1,5 +1,5 @@
 rules_version = '2';
-// Gestione Personale v218
+// Gestione Personale v219
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -85,7 +85,7 @@ service cloud.firestore {
       }
       allow create: if signedIn() && request.auth.uid == id && registrationOk(request.resource.data);
       allow read: if admin() || (approved() && resource.data.approved == true && inScope(resource.data)) || (signedIn() && request.auth.uid == id);
-      // Ruolo, approvazione, area, saldi e limite SW: solo Super Admin.
+      // Ruolo, approvazione, area e limite SW: solo Super Admin.
       // Avatar: ognuno solo il proprio, e solo se il Super Admin lo permette nel settore.
       function avatarOk(d) {
         return d.keys().hasOnly(['sex', 'hair', 'color', 'beard', 'glasses', 'skin', 'shirt']) &&
@@ -99,7 +99,15 @@ service cloud.firestore {
           get(/databases/$(database)/documents/sectors/$(d.sectorId)).data.get('avatars', false) == true &&
           (!('avatar' in d) || avatarOk(d.avatar));
       }
-      allow update: if admin() || ownAvatar(request.resource.data);
+      // Giorni di partenza dell'anno in corso: ognuno corregge solo i propri (ora italiana a Capodanno: UTC+1).
+      function days(n) { return n is int && n >= 0 && n <= 366; }
+      function ownBalance(d) {
+        return approved() && request.auth.uid == id && d.role in ['employee', 'sector_manager'] &&
+          d.diff(resource.data).affectedKeys().hasOnly(['c01', 'c02', 'f14', 'balYear']) &&
+          days(d.c01) && days(d.c02) && days(d.f14) &&
+          d.balYear is int && d.balYear == (request.time + duration.value(1, 'h')).year();
+      }
+      allow update: if admin() || ownAvatar(request.resource.data) || ownBalance(request.resource.data);
       allow delete: if admin();
     }
 
